@@ -10,13 +10,44 @@
 # Output: build\AddonForge-v<ver>-b<build>.exe (old builds archived, keep 5)
 # Distribution: GitHub Releases only (a Windows tool, not a web app).
 # Users get new builds through the app's own self-update banner (reads latest.json from the latest release).
-param([string]$SetVersion = "", [string]$Note = "", [switch]$SkipTests, [switch]$DeliverOnly, [switch]$Release, [string]$ConfirmTag = "")
+param([string]$SetVersion = "", [string]$Note = "", [switch]$SkipTests, [switch]$DeliverOnly, [switch]$Release, [string]$ConfirmTag = "", [switch]$Unsigned)
+if ($Unsigned -and $Release) { throw "-Release needs a signed build; drop -Unsigned." }
 $ErrorActionPreference = "Stop"
 $root  = $PSScriptRoot
 $tauri = Join-Path $root "src-tauri"
 $env:PATH = "$env:USERPROFILE\.cargo\bin;$env:PATH"
 
 function WriteUtf8NoBom($path, $text) { [IO.File]::WriteAllText($path, $text, (New-Object Text.UTF8Encoding $false)) }
+
+# ---- code signing (Azure Artifact Signing, publisher Pocket Forge Studios Ltd) ----
+# Microsoft's signtool plug-in and the account settings live in private\signing\
+# (git-ignored: dlib\ = Microsoft.ArtifactSigning.Client bin\x64, signing.json).
+# Credentials come from the Azure CLI sign-in (az login), never from a file.
+# Contributors without it build with -Unsigned; -Release refuses unsigned files.
+$signDir  = Join-Path $root "private\signing"
+$signDlib = Join-Path $signDir "dlib\Azure.CodeSigning.Dlib.dll"
+$signMeta = Join-Path $signDir "signing.json"
+$signTool = $null
+$signArgs = $null
+if (-not $Unsigned) {
+    $signTool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin" -Recurse -Filter signtool.exe -ErrorAction SilentlyContinue |
+        Where-Object FullName -match '\\x64\\' | Sort-Object FullName -Descending | Select-Object -First 1 -ExpandProperty FullName
+    if (-not $signTool) { throw "signtool.exe not found (Windows SDK). Build with -Unsigned for a local test build." }
+    if (-not (Test-Path $signDlib) -or -not (Test-Path $signMeta)) { throw "signing plug-in or settings missing in $signDir. Build with -Unsigned for a local test build." }
+    if (-not (Get-Command az -ErrorAction SilentlyContinue)) { throw "Azure CLI (az) not found; it supplies the signing sign-in." }
+    $signArgs = @("sign", "/fd", "SHA256", "/tr", "http://timestamp.acs.microsoft.com", "/td", "SHA256", "/dlib", $signDlib, "/dmdf", $signMeta)
+}
+function Test-Signed($file) {
+    $s = Get-AuthenticodeSignature $file
+    return ($s.Status -eq "Valid" -and $s.SignerCertificate.Subject -match 'O=Pocket Forge Studios Ltd')
+}
+function Sign-File($file) {
+    if (Test-Signed $file) { return }
+    & $signTool @signArgs $file | Out-Host
+    if ($LASTEXITCODE -ne 0) { throw "signing failed for $file (no credential? az login --tenant <studio tenant>)" }
+    if (-not (Test-Signed $file)) { throw "$file is not validly signed by Pocket Forge Studios Ltd after signing" }
+    Write-Host "signed $(Split-Path $file -Leaf)" -ForegroundColor Green
+}
 
 # ---- version + build number ---------------------------------------------
 $confPath = Join-Path $tauri "tauri.conf.json"
@@ -91,13 +122,25 @@ try {
     $releaseFlags += "--remap-path-prefix=$($profilePath.Replace('\', '/'))=C:/build-user"
     $env:CARGO_ENCODED_RUSTFLAGS = $releaseFlags -join [char]31
     try {
-        npx tauri build                # exe + NSIS installer (bundle targets in tauri.conf.json)
+        # exe + NSIS installer (bundle targets in tauri.conf.json). When signing,
+        # Tauri runs signCommand on the app exe before packing it and on the
+        # installer afterwards, so the installed copy is signed too.
+        $tauriArgs = @()
+        if (-not $Unsigned) {
+            $signConf = Join-Path $tauri "target\sign-config.json"
+            New-Item -ItemType Directory -Force (Split-Path $signConf) | Out-Null
+            $sc = @{ bundle = @{ windows = @{ signCommand = @{ cmd = $signTool; args = @($signArgs + "%1") } } } }
+            WriteUtf8NoBom $signConf ($sc | ConvertTo-Json -Depth 6)
+            $tauriArgs = @("--config", $signConf)
+        }
+        npx tauri build @tauriArgs
         if ($LASTEXITCODE -ne 0) { throw "tauri build failed" }
     } finally { $env:CARGO_ENCODED_RUSTFLAGS = $previousFlags }
 } finally { Pop-Location }
 
 $exe = Join-Path $tauri "target\release\addonforge.exe"
 if (-not (Test-Path $exe)) { throw "expected $exe" }
+if (-not $Unsigned) { Sign-File $exe }   # no-op if Tauri already signed it
 
 # ---- archive old builds, keep 5 ------------------------------------------
 $name = "AddonForge-v$version-b$build.exe"
@@ -110,6 +153,7 @@ Write-Host "built $out ($sizeMB MB)" -ForegroundColor Green
 $setupSrc = Get-ChildItem (Join-Path $tauri "target\release\bundle\nsis") -Filter "*-setup.exe" | Sort-Object LastWriteTime -Descending | Select-Object -First 1
 if ($setupSrc) {
     $setupName = "AddonForge-Setup-v$version-b$build.exe"
+    if (-not $Unsigned) { Sign-File $setupSrc.FullName }
     Copy-Item $setupSrc.FullName (Join-Path $root "build\$setupName") -Force
     Get-ChildItem (Join-Path $root "build") -Filter "AddonForge-Setup-*.exe" | Sort-Object LastWriteTime -Descending | Select-Object -Skip 5 | Remove-Item -Force
     Write-Host "built installer build\$setupName" -ForegroundColor Green
@@ -195,6 +239,11 @@ Write-Host "Defender gate: clean ($($gateFiles.Count) file(s))" -ForegroundColor
 # replace them. Usage: build.ps1 -Release -ConfirmTag <tag>
 if ($Release -and $ConfirmTag -ne $tag) {
     throw "Not publishing $($tag): pass -ConfirmTag $($tag) once the exact file has been tried and the maintainer has signed off."
+}
+if ($Release) {
+    foreach ($f in $gateFiles) {
+        if (-not (Test-Signed $f)) { throw "Not publishing: $f is not signed by Pocket Forge Studios Ltd." }
+    }
 }
 if ($Release) {
     Push-Location $root
