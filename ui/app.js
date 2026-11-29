@@ -17,6 +17,9 @@ let bundles = [];
 const icons = new Map(); // "p:<package key>" / "c:<catalogue id>" -> data URL, or null when there is none
 const needsAttention = (p) => p.status === "error" || p.status === "no-key" || p.status === "no-source" || p.status === "curse-update" || p.missing_deps.length > 0 || !p.supports_forever;
 const failedUpdate = (p) => p.status === "error" && p.updateFailed;
+// Patch-day check: the addon's newest Forever "## Interface:" is older than the game client's.
+const behindPatch = (p) => !p.ignored && !!(settings?.client_interface && p.forever_interface && p.forever_interface < settings.client_interface);
+const patchLabel = (n) => `${Math.floor(n / 10000)}.${Math.floor(n / 100) % 100}.${n % 100}`;
 const byAddonName = (a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: "base" });
 
 // ---------------------------------------------------------------- helpers
@@ -208,6 +211,7 @@ function visiblePackages() {
       if (p.ignored && !showIgnored) return false;
       if (activeFilter === "updates" && p.status !== "update" && p.status !== "curse-update" && !failedUpdate(p)) return false;
       if (activeFilter === "attention" && !needsAttention(p)) return false;
+      if (activeFilter === "patch" && !behindPatch(p)) return false;
       return !q || `${p.name} ${p.folders.join(" ")} ${p.author || ""} ${p.source_label}`.toLowerCase().includes(q);
     })
     .sort((a, b) => {
@@ -237,6 +241,7 @@ function renderInstalled() {
   const curseUpdates = packages.filter((p) => p.status === "curse-update" && !p.ignored).length;
   $("stat-curse").textContent = curseUpdates;
   $("stat-curse-wrap").classList.toggle("hidden", !curseUpdates);
+  renderPatchNote();
   const eligible = packages.filter((p) => p.status === "update" && !p.pinned && !p.ignored).length;
   $("btn-update-all").textContent = eligible ? `Update all (${eligible})` : "Update all";
   if (!packages.length) {
@@ -264,6 +269,7 @@ function renderInstalled() {
           const btnLabel = retry ? "Retry" : p.status === "update" ? "Update" : p.managed ? "Reinstall" : "Install";
           const noteCls = p.status === "error" ? "note err" : p.status === "curse-update" ? "note warn" : "note";
           const notice = p.notice ? `<div class="note warn">${esc(p.notice)}</div>` : "";
+          const patch = behindPatch(p) ? `<div class="note warn">Not updated for ${patchLabel(settings.client_interface)} yet (made for ${patchLabel(p.forever_interface)})</div>` : "";
           const deps = p.missing_deps.length
             ? `<div class="note warn">Needs: ${p.missing_deps
                 .map((d) => (d.catalog_id ? `<b>${esc(d.name || d.folder)}</b> <button class="mini" data-act="dep" data-id="${esc(d.catalog_id)}">install</button>` : `<b>${esc(d.folder)}</b> <i>(not in catalogue)</i>`))
@@ -286,6 +292,7 @@ function renderInstalled() {
         </div>
         ${p.note ? `<div class="${noteCls}">${esc(p.note)}</div>` : ""}
         ${notice}
+        ${patch}
         ${deps}
       </div>`;
         })
@@ -303,6 +310,32 @@ function renderInstalled() {
     (ignored ? ` · ${ignored} ignored` : "");
   setBusy(busy);
 }
+
+// The patch-day line: shown only when the game is on a newer Forever patch than
+// some installed addons say they support (typically the day a patch lands).
+function renderPatchNote() {
+  const box = $("patch-note");
+  const tracked = packages.filter((p) => !p.ignored && p.forever_interface);
+  const behind = tracked.filter(behindPatch);
+  $("view-patch").hidden = !behind.length;
+  if (!behind.length) {
+    box.classList.add("hidden");
+    box.textContent = "";
+    return;
+  }
+  const one = behind.length === 1;
+  box.innerHTML =
+    `Patch ${patchLabel(settings.client_interface)}: ${behind.length} of your ${tracked.length} Forever addons ${one ? "hasn't" : "haven't"} been updated for it yet. ` +
+    (activeFilter === "patch" ? "" : `<button class="link" data-patch-view>Show ${one ? "it" : "them"}</button>`) +
+    `<br>Until ${one ? "it is" : "they are"}, WoW only loads ${one ? "it" : "them"} if "Load out of date AddOns" is ticked on the AddOns screen at character select.`;
+  box.classList.remove("hidden");
+}
+$("patch-note").addEventListener("click", (e) => {
+  if (!e.target.closest("[data-patch-view]")) return;
+  activeFilter = "patch";
+  $("installed-view").value = "patch";
+  renderInstalled();
+});
 
 $("installed-filter").addEventListener("input", renderInstalled);
 $("show-ignored").addEventListener("change", renderInstalled);
@@ -1147,6 +1180,7 @@ async function loadSettings() {
   $("install-path").value = settings.install_path || "";
   $("pref-prerelease").checked = !!settings.allow_prerelease;
   $("pref-autoupdate").checked = !!settings.auto_update;
+  $("pref-autobackup").checked = !!settings.backup_before_update;
   $("catalog-info").textContent = settings.catalog_count
     ? `${settings.catalog_count} addons · ${settings.catalog_source === "remote" ? "latest from GitHub" : settings.catalog_source === "bundled (GitHub copy not signed)" ? "built-in copy (GitHub copy failed its signature check)" : settings.catalog_source === "bundled (newer)" ? "built-in copy (newer than GitHub's)" : "built-in copy (GitHub copy unreachable)"}${settings.catalog_updated ? " · " + settings.catalog_updated : ""}`
     : "not loaded yet";
@@ -1231,6 +1265,7 @@ async function savePreference(id, field, argument) {
 }
 $("pref-autoupdate").onchange = () => savePreference("pref-autoupdate", "auto_update", "autoUpdate");
 $("pref-prerelease").onchange = () => savePreference("pref-prerelease", "allow_prerelease", "allowPrerelease");
+$("pref-autobackup").onchange = () => savePreference("pref-autobackup", "backup_before_update", "backupBeforeUpdate");
 
 $("btn-backup-wtf").onclick = async () => {
   if (busy) return;
@@ -1273,6 +1308,33 @@ $("btn-import").onclick = async () => {
     toast(String(err), true);
   }
 };
+
+$("btn-share-copy").onclick = async () => {
+  try {
+    const share = await invoke("share_code");
+    await navigator.clipboard.writeText(share.code);
+    toast(`Share code for ${share.count} addon${share.count === 1 ? "" : "s"} copied. Paste it anywhere; whoever opens it in AddonForge sees the list before anything installs.`);
+  } catch (err) {
+    toast(String(err), true);
+  }
+};
+
+async function openShareCode() {
+  const code = $("share-input").value.trim();
+  if (!code) {
+    toast("Paste a share code first (it starts with AF1:)", true);
+    return;
+  }
+  try {
+    renderImportPlan(await invoke("import_code", { code }));
+  } catch (err) {
+    toast(String(err), true);
+  }
+}
+$("btn-share-open").onclick = openShareCode;
+$("share-input").addEventListener("keydown", (e) => {
+  if (e.key === "Enter") openShareCode();
+});
 
 function renderImportPlan(plan) {
   const box = $("import-plan");

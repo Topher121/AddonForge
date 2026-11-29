@@ -50,6 +50,44 @@ fn read_flavor_info(product_dir: &Path) -> Option<String> {
     text.lines().nth(1).map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
 }
 
+/// The game client's own version for this product folder, read from the
+/// launcher's `.build.info` one level up: `("1.60.1", 16001)`. The interface
+/// number is major*10000 + minor*100 + patch, the same number addons put in
+/// `## Interface:`. None when the file or the product's row is missing.
+/// `ADDONFORGE_CLIENT_INTERFACE=16002` pretends a patch landed (testing).
+pub fn client_interface(product_dir: &Path) -> Option<(String, u32)> {
+    if let Some(n) = std::env::var("ADDONFORGE_CLIENT_INTERFACE").ok().and_then(|v| v.trim().parse::<u32>().ok()) {
+        return Some((format!("{}.{}.{}", n / 10000, (n / 100) % 100, n % 100), n));
+    }
+    let product = read_flavor_info(product_dir)?;
+    let text = fs::read_to_string(product_dir.parent()?.join(".build.info")).ok()?;
+    parse_build_info(&text, &product)
+}
+
+fn parse_build_info(text: &str, product: &str) -> Option<(String, u32)> {
+    let mut lines = text.lines();
+    let header: Vec<&str> = lines.next()?.split('|').map(|h| h.split('!').next().unwrap_or("")).collect();
+    let col = |name: &str| header.iter().position(|h| h.eq_ignore_ascii_case(name));
+    let (pc, vc) = (col("Product")?, col("Version")?);
+    let ac = col("Active");
+    for line in lines {
+        let cells: Vec<&str> = line.split('|').collect();
+        if cells.get(pc).map(|p| p.trim()) != Some(product) {
+            continue;
+        }
+        if ac.and_then(|a| cells.get(a)).map(|a| a.trim()) == Some("0") {
+            continue;
+        }
+        let version = cells.get(vc)?.trim();
+        let nums: Vec<u32> = version.split('.').take(3).map(|p| p.parse().ok()).collect::<Option<_>>()?;
+        if nums.len() != 3 || nums[1] > 99 || nums[2] > 99 {
+            return None;
+        }
+        return Some((nums.iter().map(|n| n.to_string()).collect::<Vec<_>>().join("."), nums[0] * 10000 + nums[1] * 100 + nums[2]));
+    }
+    None
+}
+
 /// True when ForeverSVFix (a beta SavedVariables workaround tool) is set up
 /// on this install: it keeps `WTF\ForeverSVFix\` and puts a `ForeverSVFixData`
 /// link inside each addon it patched. Updating an addon replaces its folder,
@@ -376,6 +414,19 @@ pub fn scan_addons(install: &Path) -> Vec<AddonFolder> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reads_the_client_interface_from_build_info() {
+        let text = "Branch!STRING:0|Active!DEC:1|Build Key!HEX:16|Version!STRING:0|Product!STRING:0\n\
+                    eu|1|abc|12.1.5.70961|wow\n\
+                    eu|1|def|1.15.9.70576|wow_classic_era\n\
+                    eu|1|123|1.60.1.71139|wowf\n";
+        assert_eq!(parse_build_info(text, "wowf"), Some(("1.60.1".into(), 16001)));
+        assert_eq!(parse_build_info(text, "wow_classic_era"), Some(("1.15.9".into(), 11509)));
+        assert_eq!(parse_build_info(text, "wow_classic_beta"), None);
+        assert_eq!(parse_build_info("garbage", "wowf"), None);
+        assert_eq!(parse_build_info("Product!STRING:0|Version!STRING:0\nwowf|1.x.1\n", "wowf"), None);
+    }
 
     #[test]
     fn scans_group_with_required_dependencies_and_prefers_forever_metadata() {

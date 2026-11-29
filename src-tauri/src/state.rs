@@ -56,7 +56,16 @@ pub struct AppState {
     /// folder, so the hint is not shown again for that path.
     #[serde(default)]
     pub dismissed_live_hint: Option<String>,
+    /// The user switched OFF the automatic WTF backup before updates (stored
+    /// negated so a fresh or older state file means "back up").
+    #[serde(default)]
+    pub skip_auto_backup: bool,
+    /// When the last automatic WTF backup was made (seconds), so Update all
+    /// makes one backup rather than one per addon.
+    #[serde(default)]
+    pub last_auto_backup: u64,
 }
+
 
 pub fn now_secs() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)

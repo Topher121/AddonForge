@@ -36,7 +36,9 @@ On top of that there is a **catalogue**: [`catalog/forever.json`](catalog/foreve
 - Tells you when an addon is missing a required dependency, with a one-click install if the catalogue knows it.
 - Pin an addon to hold it at its current version. Ignore one to hide it.
 - Optional pre-release toggle for authors who only ship Forever builds as betas.
-- Export your addon list to a small file, import it on another PC or send it to a friend.
+- Export your addon list to a small file, or copy it as a **share code**: one line of text to paste into Discord. Whoever opens it sees the list and installs what's missing in one go. Names and sources only.
+- **Patch-day check**: when Blizzard patches Forever, it tells you which of your addons haven't been updated for the new patch yet.
+- Backs up your `WTF` folder (settings and saved variables) before updating addons, keeping the last five automatic backups. AddonForge only ever reads WTF.
 - Refuses any zip containing a known executable or script type, or a file that starts like a Windows or macOS program or a script. Addons are Lua, XML and media, and AddonForge never runs anything from a zip.
 - Updates itself: a banner appears when a new build is out, one click swaps the exe.
 - "Report a problem" builds a diagnostics report and opens a GitHub issue form or an email with it filled in. The GitHub form gets the report in its URL, so GitHub receives the text when the page opens, though nothing is posted until you submit. Email leaves when you press send. "Copy diagnostics" shows the report without sending anything.

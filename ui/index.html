@@ -39,7 +39,7 @@
   <section id="tab-installed" class="panel active">
     <div class="toolbar installed-toolbar">
       <input id="installed-filter" type="search" placeholder="Search addons" aria-label="Search installed addons">
-      <select id="installed-view" aria-label="Filter addons"><option value="all">All addons</option><option value="updates">Updates</option><option value="attention">Needs attention</option></select>
+      <select id="installed-view" aria-label="Filter addons"><option value="all">All addons</option><option value="updates">Updates</option><option value="attention">Needs attention</option><option id="view-patch" value="patch" hidden>Not updated for this patch</option></select>
       <span class="grow"></span>
       <button id="btn-zip" class="btn" title="Choose a ZIP or drop one onto this window">Install downloaded ZIP</button>
       <button id="btn-rescan" class="btn" title="Read the AddOns folder again">Rescan</button>
@@ -53,6 +53,7 @@
       <span class="grow"></span><label class="chk"><input type="checkbox" id="show-ignored"> Show ignored</label>
       <span id="last-checked">Not checked yet</span>
     </div>
+    <div id="patch-note" class="tool-note hidden"></div>
     <div id="svfix-note" class="tool-note hidden">ForeverSVFix is set up on this install. After installing or updating an addon, run Apply / Refresh in ForeverSVFix before you launch WoW, or that addon's settings won't load.</div>
     <div class="addon-table">
       <div class="thead cols-installed">
@@ -156,8 +157,13 @@
         <div class="row">
           <button id="btn-export" class="btn">Export…</button>
           <button id="btn-import" class="btn">Import…</button>
+          <button id="btn-share-copy" class="btn">Copy share code</button>
         </div>
-        <p class="hint">Names and sources only, no settings. Import one to install everything on it.</p>
+        <div class="row">
+          <input id="share-input" type="text" placeholder="Paste a share code (AF1:…)" aria-label="Paste a share code" spellcheck="false" autocomplete="off">
+          <button id="btn-share-open" class="btn">Show what's in it</button>
+        </div>
+        <p class="hint">Export saves your list as a file. A share code is the same list as one line of text, for pasting into Discord or sending to a friend. Names and sources only, no settings or personal details. Opening a file or a code shows what's in it first; nothing installs until you say so.</p>
         <div id="import-plan" class="hidden"></div>
       </div>
     </div>
@@ -169,6 +175,8 @@
           <button id="btn-backup-wtf" class="btn">Back up the WTF folder</button>
           <button id="btn-open-backups" class="link">Open the backups folder</button>
         </div>
+        <label class="chk big"><input type="checkbox" id="pref-autobackup"> Back up the WTF folder before updating addons</label>
+        <p class="hint">One backup per round of updates, named <code>WTF-…-auto-…zip</code>. The newest five are kept; backups you make with the button are never deleted.</p>
         <p class="hint">Zips your game's <code>WTF</code> folder (addon settings, saved variables, key bindings) into <code>Documents\AddonForge backups</code>. AddonForge only reads it. To restore, close WoW and unzip over the WTF folder yourself.</p>
       </div>
     </div>

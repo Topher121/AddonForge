@@ -78,6 +78,9 @@ pub struct Package {
     /// Catalogue `notice` for this addon, shown on its row.
     pub notice: Option<String>,
     pub supports_forever: bool,
+    /// Highest Forever-range `## Interface:` number in any of its folders (the
+    /// patch-day check compares it with the client's own number).
+    pub forever_interface: Option<u32>,
     /// True when AddonForge installed this itself (exact version known).
     pub managed: bool,
     pub pinned: bool,
@@ -388,6 +391,11 @@ fn build_packages(st: &AppState, cat: &Catalog, folders: &[AddonFolder]) -> Vec<
         };
         let curse_id = entry.and_then(|e| e.curse).or_else(|| fs.iter().find_map(|f| f.curse));
         let supports_forever = fs.iter().any(|f| f.supports_forever());
+        let forever_interface = fs
+            .iter()
+            .flat_map(|f| f.interfaces.iter().copied())
+            .filter(|n| wow::FOREVER_INTERFACE_RANGE.contains(n))
+            .max();
 
         // Required dependencies that are not on disk at all.
         let mut missing: Vec<MissingDep> = Vec::new();
@@ -453,6 +461,7 @@ fn build_packages(st: &AppState, cat: &Catalog, folders: &[AddonFolder]) -> Vec<
             catalog_id: entry.map(|e| e.id.clone()),
             notice,
             supports_forever,
+            forever_interface,
             managed: managed.is_some(),
             missing_deps: missing,
             icon_texture: std::iter::once(primary)
@@ -778,12 +787,19 @@ struct Settings {
     auto_update: bool,
     /// What a reversible removal is called here: "Recycle Bin" or "Trash".
     recycle_label: String,
+    /// Back up WTF automatically before updating.
+    backup_before_update: bool,
+    /// The game client's version and interface number ("1.60.1", 16001), when
+    /// the launcher's .build.info says.
+    client_version: Option<String>,
+    client_interface: Option<u32>,
 }
 
 #[tauri::command]
 async fn get_settings(app: State<'_, Shared>) -> Result<Settings, String> {
     let st = app.state.lock().await.clone();
     let install = st.install_path.as_deref().and_then(|p| wow::describe_install(Path::new(p)));
+    let client = st.install_path.as_deref().and_then(|p| wow::client_interface(Path::new(p)));
     let cat = app.catalog.lock().await.clone();
     Ok(Settings {
         version: selfupdate::version().into(),
@@ -803,6 +819,9 @@ async fn get_settings(app: State<'_, Shared>) -> Result<Settings, String> {
         svfix: st.install_path.as_deref().map(|p| wow::svfix_present(Path::new(p))).unwrap_or(false),
         has_curse: sources::curseforge::available(),
         auto_update: st.auto_update,
+        backup_before_update: !st.skip_auto_backup,
+        client_version: client.as_ref().map(|c| c.0.clone()),
+        client_interface: client.map(|c| c.1),
         recycle_label: recycle::label().into(),
     })
 }
@@ -888,12 +907,79 @@ async fn backup_wtf(app: State<'_, Shared>) -> Result<BackupResult, String> {
 }
 
 async fn do_backup(app: &App) -> Result<BackupResult, String> {
+    make_backup(app, false).await
+}
+
+/// One automatic backup per update round: Update all runs several updates in
+/// parallel and only the first one inside this window makes a backup.
+const AUTO_BACKUP_GAP_SECS: u64 = 15 * 60;
+/// Automatic backups kept; older ones are deleted. Manual backups are never touched.
+const AUTO_BACKUPS_KEPT: usize = 5;
+
+/// Zip WTF before an update unless the user switched it off. Never blocks the
+/// update: an update does not touch WTF, so a failed backup is logged and the
+/// update goes ahead. Returns the archive path when one was made.
+async fn auto_backup(app: &App) -> Option<String> {
+    let now = state::now_secs();
+    // Claim the round atomically (the settings file lock serialises parallel updates).
+    let claimed = change_settings(app, |st| {
+        if st.skip_auto_backup || now.saturating_sub(st.last_auto_backup) < AUTO_BACKUP_GAP_SECS {
+            return false;
+        }
+        st.last_auto_backup = now;
+        true
+    })
+    .await
+    .unwrap_or(false);
+    if !claimed {
+        return None;
+    }
+    match make_backup(app, true).await {
+        Ok(b) => {
+            if let Some(dir) = Path::new(&b.path).parent() {
+                prune_auto_backups(dir, AUTO_BACKUPS_KEPT);
+            }
+            Some(b.path)
+        }
+        Err(e) => {
+            logi!("automatic WTF backup skipped: {e}");
+            None
+        }
+    }
+}
+
+fn is_auto_backup(name: &str) -> bool {
+    name.starts_with("WTF-") && name.contains("-auto-") && name.ends_with(".zip")
+}
+
+/// Delete all but the newest `keep` automatic backups (names sort by time).
+fn prune_auto_backups(dir: &Path, keep: usize) {
+    let Ok(rd) = std::fs::read_dir(dir) else { return };
+    let mut autos: Vec<PathBuf> = rd
+        .filter_map(|e| e.ok())
+        .map(|e| e.path())
+        .filter(|p| p.is_file() && p.file_name().and_then(|n| n.to_str()).is_some_and(is_auto_backup))
+        .collect();
+    autos.sort_by_key(|p| std::fs::metadata(p).and_then(|m| m.modified()).ok());
+    let excess = autos.len().saturating_sub(keep);
+    for old in autos.into_iter().take(excess) {
+        match std::fs::remove_file(&old) {
+            Ok(()) => logi!("removed old automatic backup {}", old.display()),
+            Err(e) => loge!("could not remove {}: {e}", old.display()),
+        }
+    }
+}
+
+async fn make_backup(app: &App, auto: bool) -> Result<BackupResult, String> {
     let install = current_install(app).await?;
     let src = Path::new(&install).join("WTF");
     if !src.is_dir() {
         return Err("No WTF folder in the game folder yet (start WoW once first)".into());
     }
-    let flavor = folder_name(&install).trim_matches('_').to_string();
+    let mut flavor = folder_name(&install).trim_matches('_').to_string();
+    if auto {
+        flavor.push_str("-auto");
+    }
     let stamp = chrono_stamp();
     let dir = dirs::document_dir().unwrap_or_else(|| AppState::dir()).join("AddonForge backups");
     // Never overwrite an earlier backup from the same minute.
@@ -948,8 +1034,17 @@ async fn set_install_path(app: State<'_, Shared>, path: String) -> Result<WowIns
 }
 
 #[tauri::command]
-async fn set_prefs(app: State<'_, Shared>, allow_prerelease: Option<bool>, auto_update: Option<bool>) -> Result<(), String> {
+async fn set_prefs(
+    app: State<'_, Shared>,
+    allow_prerelease: Option<bool>,
+    auto_update: Option<bool>,
+    backup_before_update: Option<bool>,
+) -> Result<(), String> {
     change_settings(&app, |st| {
+        if let Some(v) = backup_before_update {
+            st.skip_auto_backup = !v;
+            logi!("backup_before_update = {v}");
+        }
         if let Some(v) = allow_prerelease {
             st.allow_prerelease = v;
             logi!("allow_prerelease = {v}");
@@ -1220,6 +1315,7 @@ async fn update_package(
     let src = pkg.source.clone().ok_or_else(|| "This addon has no update source".to_string())?;
     let cat = catalog_cached(&app).await;
     let (hint, _) = entry_hint(&cat, &pkg);
+    auto_backup(&app).await;
     install_from(&app, &key, &src, hint.as_deref(), allow_non_forever.unwrap_or(false)).await?;
     refreshed(&app, &key).await
 }
@@ -1696,9 +1792,9 @@ struct ExportItem {
     key: String,
     #[serde(default)]
     source: Option<Source>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     version: Option<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     folders: Vec<String>,
 }
 
@@ -1753,8 +1849,14 @@ struct ImportRow {
 async fn import_list(app: State<'_, Shared>, path: String) -> Result<Vec<ImportRow>, String> {
     let bytes = std::fs::read(&path).map_err(err)?;
     let file: ExportFile = serde_json::from_slice(&bytes).map_err(|e| format!("not an AddonForge list: {e}"))?;
-    let have: Vec<String> = scan_packages(&app).await?.into_iter().map(|p| p.key).collect();
-    let cat = catalog_cached(&app).await;
+    import_plan(&app, file).await
+}
+
+/// What an imported list would do: which addons are already here, which can be
+/// installed and why the rest can't. Untrusted input: every source is checked.
+async fn import_plan(app: &App, file: ExportFile) -> Result<Vec<ImportRow>, String> {
+    let have: Vec<String> = scan_packages(app).await?.into_iter().map(|p| p.key).collect();
+    let cat = catalog_cached(app).await;
     let st = app.state.lock().await.clone();
     Ok(file
         .addons
@@ -1771,6 +1873,79 @@ async fn import_list(app: State<'_, Shared>, path: String) -> Result<Vec<ImportR
             ImportRow { name: it.name, key, source: it.source, installed, installable, why }
         })
         .collect())
+}
+
+// ---------------------------------------------------------------- share codes
+//
+// The addon list as one line of text people can paste into Discord: "AF1:"
+// + base64url(deflate(JSON)). Names, keys and sources only (no versions,
+// folders or settings). Nothing goes to a server; pasting a code shows the
+// same plan as importing a file, and nothing installs until the user says so.
+
+const SHARE_PREFIX: &str = "AF1:";
+const SHARE_MAX_CHARS: usize = 64 * 1024;
+const SHARE_MAX_JSON: u64 = 512 * 1024;
+const SHARE_MAX_ADDONS: usize = 500;
+
+fn encode_share(file: &ExportFile) -> Result<String, String> {
+    use base64::Engine;
+    use std::io::Write;
+    let json = serde_json::to_vec(file).map_err(err)?;
+    let mut z = flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::best());
+    z.write_all(&json).map_err(err)?;
+    let packed = z.finish().map_err(err)?;
+    Ok(format!("{SHARE_PREFIX}{}", base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(packed)))
+}
+
+fn decode_share(code: &str) -> Result<ExportFile, String> {
+    use base64::Engine;
+    use std::io::Read;
+    const BAD: &str = "That isn't an AddonForge share code (they start with AF1:)";
+    let code: String = code.trim().trim_matches('`').chars().filter(|c| !c.is_whitespace()).collect();
+    if code.len() > SHARE_MAX_CHARS {
+        return Err("That share code is too long".into());
+    }
+    let body = code
+        .get(..SHARE_PREFIX.len())
+        .filter(|p| p.eq_ignore_ascii_case(SHARE_PREFIX))
+        .map(|_| &code[SHARE_PREFIX.len()..])
+        .ok_or(BAD)?;
+    let packed = base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(body.trim_end_matches('=')).map_err(|_| BAD)?;
+    let mut json = Vec::new();
+    flate2::read::DeflateDecoder::new(&packed[..])
+        .take(SHARE_MAX_JSON + 1)
+        .read_to_end(&mut json)
+        .map_err(|_| "That share code is damaged (was it copied in full?)")?;
+    if json.len() as u64 > SHARE_MAX_JSON {
+        return Err("That share code is too big".into());
+    }
+    let file: ExportFile = serde_json::from_slice(&json).map_err(|_| "That share code is damaged (was it copied in full?)")?;
+    if file.addons.len() > SHARE_MAX_ADDONS {
+        return Err("That share code lists too many addons".into());
+    }
+    Ok(file)
+}
+
+#[derive(Serialize)]
+struct ShareCode {
+    code: String,
+    count: usize,
+}
+
+#[tauri::command]
+async fn share_code(app: State<'_, Shared>) -> Result<ShareCode, String> {
+    let mut data = export_data(&app).await?;
+    for a in &mut data.addons {
+        a.version = None;
+        a.folders.clear();
+    }
+    let count = data.addons.len();
+    Ok(ShareCode { code: encode_share(&data)?, count })
+}
+
+#[tauri::command]
+async fn import_code(app: State<'_, Shared>, code: String) -> Result<Vec<ImportRow>, String> {
+    import_plan(&app, decode_share(&code)?).await
 }
 
 // ---------------------------------------------------------------- self-update
@@ -2117,8 +2292,26 @@ pub fn cli(args: &[String]) -> i32 {
                 let cat = catalog_cached(&app).await;
                 let (hint, _) = entry_hint(&cat, &pkg);
                 let force = args.iter().any(|a| a == "--force");
+                if let Some(b) = auto_backup(&app).await {
+                    logi!("automatic WTF backup: {b}");
+                }
                 let rec = install_from(&app, key, &src, hint.as_deref(), force).await?;
                 Ok(serde_json::to_value(rec).unwrap())
+            }
+            "share" => {
+                let mut data = export_data(&app).await?;
+                for a in &mut data.addons {
+                    a.version = None;
+                    a.folders.clear();
+                }
+                Ok(serde_json::json!({ "count": data.addons.len(), "code": encode_share(&data)? }))
+            }
+            "share-open" => {
+                let code = args.get(1).ok_or("usage: share-open <code>")?;
+                let plan = import_plan(&app, decode_share(code)?).await?;
+                Ok(serde_json::to_value(plan.into_iter().map(|r| serde_json::json!({
+                    "name": r.name, "installed": r.installed, "installable": r.installable, "why": r.why,
+                })).collect::<Vec<_>>()).unwrap())
             }
             "install" => {
                 let id = args.get(1).ok_or("usage: install <catalog id>")?;
@@ -2275,6 +2468,8 @@ pub fn run() {
             open_addons_folder,
             open_log,
             export_list,
+            share_code,
+            import_code,
             import_list,
             preview_zip,
             install_zip,
@@ -2304,6 +2499,69 @@ pub fn note_replace(old: std::path::PathBuf, marker: Option<std::path::PathBuf>)
 #[cfg(test)]
 mod tests {
     use sources::curseforge::FolderMatch;
+
+    fn share_item(name: &str, source: Option<Source>) -> ExportItem {
+        ExportItem { name: name.into(), key: format!("k:{name}"), source, version: None, folders: vec![] }
+    }
+
+    #[test]
+    fn share_codes_round_trip_and_stay_short() {
+        let addons: Vec<ExportItem> = (0..25)
+            .map(|i| share_item(&format!("Addon number {i}"), Some(Source::Github(format!("SomeAuthor/addon-{i}")))))
+            .chain([share_item("Details", Some(Source::Curse(61284))), share_item("Mine", None)])
+            .collect();
+        let file = ExportFile { addonforge: 1, flavor: "forever".into(), exported: 0, addons };
+        let code = encode_share(&file).unwrap();
+        assert!(code.starts_with("AF1:"));
+        assert!(code.len() < 2000, "fits in one Discord message: {}", code.len());
+        // Pasted with stray spaces, line breaks and Discord code backticks.
+        let messy = format!("`  {}\n{} `", &code[..40], &code[40..]);
+        let back = decode_share(&messy).unwrap();
+        assert_eq!(back.addons.len(), 27);
+        assert_eq!(back.addons[25].source, Some(Source::Curse(61284)));
+        assert_eq!(back.addons[26].source, None);
+    }
+
+    #[test]
+    fn bad_share_codes_are_refused() {
+        assert!(decode_share("hello").is_err());
+        assert!(decode_share("AF1:not base64 at all!!").is_err());
+        assert!(decode_share("AF1:AAAA").is_err());
+        assert!(decode_share(&format!("AF1:{}", "A".repeat(70_000))).is_err());
+        // A tiny code that inflates past the limit (a "zip bomb") is refused.
+        use base64::Engine;
+        use std::io::Write;
+        let mut z = flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::best());
+        z.write_all(&vec![b' '; 2 * 1024 * 1024]).unwrap();
+        let bomb = format!("AF1:{}", base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(z.finish().unwrap()));
+        assert!(bomb.len() < SHARE_MAX_CHARS);
+        assert_eq!(decode_share(&bomb).unwrap_err(), "That share code is too big");
+    }
+
+    #[test]
+    fn only_the_oldest_automatic_backups_are_pruned() {
+        let dir = std::env::temp_dir().join(format!("af-prune-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let t0 = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
+        for i in 0..7 {
+            let f = dir.join(format!("WTF-forever-auto-2026112{i}-1200.zip"));
+            std::fs::write(&f, "x").unwrap();
+            std::fs::File::options().write(true).open(&f).unwrap()
+                .set_modified(t0 + std::time::Duration::from_secs(i * 60)).unwrap();
+        }
+        std::fs::write(dir.join("WTF-forever-20261120-1200.zip"), "manual").unwrap();
+        std::fs::write(dir.join("notes.txt"), "x").unwrap();
+        prune_auto_backups(&dir, 5);
+        let mut left: Vec<String> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+        left.sort();
+        assert_eq!(left.len(), 7);
+        assert!(left.contains(&"WTF-forever-20261120-1200.zip".to_string()));
+        assert!(!left.contains(&"WTF-forever-auto-20261120-1200.zip".to_string()));
+        assert!(!left.contains(&"WTF-forever-auto-20261121-1200.zip".to_string()));
+        assert!(left.contains(&"WTF-forever-auto-20261126-1200.zip".to_string()));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn a_curseforge_questiedb_is_its_own_package_and_questie_follows_it() {

@@ -10,6 +10,7 @@ dependencies = [
  "base64 0.22.1",
  "dirs 5.0.1",
  "ed25519-dalek",
+ "flate2",
  "futures-util",
  "image 0.25.10",
  "image-blp",

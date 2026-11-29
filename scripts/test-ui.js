@@ -61,6 +61,16 @@ run(`delete packages[0].notice; renderInstalled();`);
 assert.doesNotMatch(element('installed-list').innerHTML, /Gamma/);
 assert.equal(run(`activeFilter = 'updates'; visiblePackages().length`), 2);
 assert.equal(run(`activeFilter = 'attention'; visiblePackages()[0].key`), 'b');
+// Patch-day check: nothing shown until the game is on a newer patch than an addon lists.
+run(`settings = { client_interface: 16001 }; packages.forEach((p) => { p.forever_interface = 16001; }); activeFilter = 'all'; renderInstalled();`);
+assert.equal(element('view-patch').hidden, true);
+assert.equal(element('patch-note').textContent, '');
+run(`settings = { client_interface: 16002 }; packages[0].forever_interface = 16002; renderInstalled();`);
+assert.equal(element('view-patch').hidden, false);
+assert.match(element('patch-note').innerHTML, /Patch 1\.60\.2: \d+ of your \d+ Forever addons/);
+assert.match(element('installed-list').innerHTML, /Not updated for 1\.60\.2 yet \(made for 1\.60\.1\)/);
+assert.equal(run(`activeFilter = 'patch'; visiblePackages().some((p) => p.forever_interface === 16002)`), false);
+run(`settings = null; packages.forEach((p) => { delete p.forever_interface; }); activeFilter = 'all'; renderInstalled();`);
 element('installed-filter').value = 'Ada';
 assert.equal(run(`activeFilter = 'all'; visiblePackages().length`), 1);
 element('installed-filter').value = 'unmatched';
