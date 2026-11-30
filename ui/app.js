@@ -616,6 +616,9 @@ function browseSort() {
 // CurseForge's all-time counts for catalogue entries (memory only, loaded once a
 // session). A row shows the bigger of that and its GitHub/WoWInterface count.
 let curseCounts = {};
+// Link-only catalogue entries: where their CurseForge link goes (the exact
+// Forever file, or the file list), from catalog_curse_links.
+let curseLinks = {};
 function downloadsOf(x) {
   if (x.isCurseRow) return x.downloads ?? null;
   const c = curseCounts[x.id], g = x.downloads;
@@ -628,9 +631,9 @@ function downloadSource(e) {
   return e.stat_source === "wowi" ? "WoWInterface" : "GitHub";
 }
 async function loadCurseCounts() {
-  if (!settings?.has_curse) return;
   try {
-    curseCounts = (await invoke("catalog_curse_downloads")) || {};
+    if (settings?.has_curse) curseCounts = (await invoke("catalog_curse_downloads")) || {};
+    curseLinks = (await invoke("catalog_curse_links")) || {};
     renderBrowseList();
   } catch (_) {}
 }
@@ -787,6 +790,9 @@ function sourceLabel(e) {
   return e.github ? `GitHub \u00b7 ${e.github}` : e.wago ? "Wago" : e.wowi ? "WoWInterface" : e.tukui ? "TukUI" : "CurseForge";
 }
 function entryUrl(e) {
+  // Never a link-only addon's CurseForge project page: its main Download
+  // button is often the Retail build.
+  if (curseLinks[e.id]) return curseLinks[e.id].url;
   return e.url || (e.github ? "https://github.com/" + e.github : e.wago ? "https://addons.wago.io/addons/" + e.wago : e.wowi ? "https://www.wowinterface.com/downloads/info" + e.wowi : e.curse ? "https://www.curseforge.com/projects/" + e.curse : "");
 }
 async function openDetail(id, installedPackage = null) {
@@ -902,7 +908,7 @@ function curseParams() {
 function curseRowHtml(r) {
   const act = r.installed ? '<span class="badge ok">installed</span>'
     : r.installable ? `<button class="btn small" data-act="curse-install">Install</button>`
-    : `<span class="badge curse-only" title="The author only distributes this through CurseForge's own app; the link opens its page">link only</span>`;
+    : `<span class="badge curse-only" title="The author only distributes this through CurseForge's own app; the link downloads its Forever file from CurseForge">link only</span>`;
   return `<div class="item" data-id="${r.id}">
         <div class="c-name">${iconTile("cf", String(r.id), r.name)}<div class="nm-wrap"><a class="nm" href="#" data-url="${esc(r.url)}">${esc(r.name)}</a><div class="sub-line" title="${esc(r.summary)}">${esc(r.summary)}</div></div></div>
         <div class="c-cat muted">${esc(r.category || "")}</div>
@@ -1471,7 +1477,9 @@ async function importZips(paths) {
         return (many ? `<p class="muted">${esc(fileName(path))}</p>` : "") + `<ul>${rows}</ul>`;
       })
       .join("");
-    const ok = await confirmModal(`<p>Install ${many ? `these ${previews.length} downloaded ZIPs` : "this downloaded ZIP"} into your selected WoW installation?</p>${list}<p class="muted">Close WoW first. Check ${many ? "these downloads are" : "this download is"} for Forever. Saved settings in WTF and your downloaded ${many ? "ZIPs are" : "ZIP is"} kept.</p>`, many ? `Install ${previews.length} ZIPs` : "Install ZIP");
+    const warning = wrongEditionWarning(previews);
+    const label = warning ? "Install anyway" : many ? `Install ${previews.length} ZIPs` : "Install ZIP";
+    const ok = await confirmModal(`${warning}<p>Install ${many ? `these ${previews.length} downloaded ZIPs` : "this downloaded ZIP"} into your selected WoW installation?</p>${list}<p class="muted">Close WoW first. Saved settings in WTF and your downloaded ${many ? "ZIPs are" : "ZIP is"} kept.</p>`, label);
     if (!ok) return;
     const failed = [];
     for (const { path, install, plan } of previews) {
@@ -1484,6 +1492,15 @@ async function importZips(paths) {
     else toast(svfixReminder(many ? `${done} ZIPs installed` : "ZIP installed"));
   } catch (e) { toast(String(e), true); }
   finally { setBusy(false); }
+}
+// Folders whose TOCs list only other games' versions (a Retail zip for a
+// Forever install): WoW marks them Incompatible, so say so before installing.
+function wrongEditionWarning(previews) {
+  const wrong = previews.flatMap((p) => (p.wrong_edition || []).map((w) => ({ ...w, game: p.game })));
+  if (!wrong.length) return "";
+  const game = wrong[0].game || "this game";
+  const rows = wrong.map((w) => `<li><b>${esc(w.folder)}</b>: made for ${esc((w.made_for || []).join(", ") || "another game")}</li>`).join("");
+  return `<div class="zip-warning" role="alert"><p><b>${wrong.length === 1 ? "This isn't" : "These aren't"} for ${esc(game)}.</b> WoW will list ${wrong.length === 1 ? "it" : "them"} as Incompatible and won't load ${wrong.length === 1 ? "it" : "them"}.</p><ul>${rows}</ul><p>Get the Forever edition instead. On CurseForge it's the file marked Forever in the Files list, not the main Download button.</p></div>`;
 }
 function fileName(path) {
   return String(path).split(/[\\/]/).pop();

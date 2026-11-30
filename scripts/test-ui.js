@@ -500,6 +500,22 @@ assert.ok(parseFloat(menu.style.right) >= 12, 'Options stay inside the right edg
   assert.match(element('toast').textContent, /Unsafe ZIP/);
   assert.equal(run('busy'), false);
 
+  // A Retail-only zip on a Forever install: warned first, "Install anyway", cancel installs nothing.
+  invokeCalls.length = 0;
+  invokeReply = (command) => Promise.resolve(command === 'preview_zip'
+    ? { install: 'QA/game', game: 'WoW: Forever 1.60.1', plan: { digest: 'r', folders: [['Leatrix_Plus', false]] },
+        wrong_edition: [{ folder: 'Leatrix_Plus', made_for: ['Retail 12.1.5', 'Retail 12.1.7'] }] }
+    : []);
+  const retailZip = run(`importZips(['QA/Leatrix_Plus-12.1.20.zip'])`);
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.match(element('modal-text').innerHTML, /This isn't for WoW: Forever 1\.60\.1/);
+  assert.match(element('modal-text').innerHTML, /Leatrix_Plus<\/b>: made for Retail 12\.1\.5, Retail 12\.1\.7/);
+  assert.match(element('modal-text').innerHTML, /file marked Forever/);
+  assert.equal(element('modal-yes').textContent, 'Install anyway');
+  element('modal-no').onclick();
+  await retailZip;
+  assert.equal(invokeCalls.filter(c => c.command === 'install_zip').length, 0);
+
   // Several ZIPs: one question naming each file, then each installs in turn.
   invokeCalls.length = 0;
   invokeReply = (command, args) => Promise.resolve(command === 'preview_zip'

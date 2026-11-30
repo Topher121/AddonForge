@@ -449,6 +449,23 @@ pub struct ZipPlan {
 }
 
 pub fn local_zip(path: &Path, addons: &Path, approved: Option<&ZipPlan>) -> anyhow::Result<ZipPlan> {
+    local_zip_inner(path, addons, approved, None)
+}
+
+/// Preview a ZIP and also read each addon folder's TOCs, so the caller can say
+/// whether the download is for the selected game before anything installs.
+pub fn preview_local_zip(path: &Path, addons: &Path) -> anyhow::Result<(ZipPlan, Vec<crate::wow::AddonFolder>)> {
+    let mut tocs = Vec::new();
+    let plan = local_zip_inner(path, addons, None, Some(&mut tocs))?;
+    Ok((plan, tocs))
+}
+
+fn local_zip_inner(
+    path: &Path,
+    addons: &Path,
+    approved: Option<&ZipPlan>,
+    mut tocs: Option<&mut Vec<crate::wow::AddonFolder>>,
+) -> anyhow::Result<ZipPlan> {
     use sha2::{Digest, Sha256};
     use std::io::Read;
     if !path.extension().is_some_and(|e| e.eq_ignore_ascii_case("zip")) {
@@ -484,6 +501,11 @@ pub fn local_zip(path: &Path, addons: &Path, approved: Option<&ZipPlan>) -> anyh
             if name.starts_with('.') || name.contains("..") || name.contains(['/', '\\', ':'])
                 || !seen.insert(name.to_ascii_lowercase()) {
                 anyhow::bail!("ZIP has unsafe or duplicate addon folder names");
+            }
+            if let Some(out) = tocs.as_deref_mut() {
+                if let Some(af) = crate::wow::read_addon_dir(&dir, &name) {
+                    out.push(af);
+                }
             }
             let exists = fs::read_dir(addons)?.flatten().any(|e| e.file_name().to_string_lossy().eq_ignore_ascii_case(&name));
             folders.push((name, exists));
@@ -561,6 +583,28 @@ pub fn recycle_folders_locked(addons_dir: &Path, folders: &[String]) -> anyhow::
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn zip_preview_reads_each_folders_game_versions() {
+        let root = std::env::temp_dir().join(format!("addonforge-edition-{}", unique()));
+        let addons = root.join("AddOns");
+        fs::create_dir_all(&addons).unwrap();
+        // The Retail main file Chris got from CurseForge's project page, plus a
+        // folder that ships a _Forever TOC beside a Retail one.
+        let zip = addon_zip(&root, &[
+            ("Leatrix_Plus/Leatrix_Plus.toc", "## Interface: 120105, 120107\n## Version: 12.1.20"),
+            ("Dual/Dual.toc", "## Interface: 120107"),
+            ("Dual/Dual_Forever.toc", "## Interface: 16001"),
+        ]);
+        let (plan, tocs) = preview_local_zip(&zip, &addons).unwrap();
+        assert_eq!(plan.folders.len(), 2);
+        let get = |n: &str| tocs.iter().find(|a| a.folder == n).unwrap();
+        assert_eq!(crate::wow::fits_game(get("Leatrix_Plus"), "forever", Some(16001)), Some(false));
+        assert_eq!(crate::wow::fits_game(get("Dual"), "forever", Some(16001)), Some(true));
+        // Previewing installs nothing.
+        assert!(fs::read_dir(&addons).unwrap().flatten().all(|e| e.file_name().to_string_lossy().starts_with('.')));
+        let _ = fs::remove_dir_all(&root);
+    }
 
     #[test]
     fn local_import_previews_replaces_and_keeps_download() {

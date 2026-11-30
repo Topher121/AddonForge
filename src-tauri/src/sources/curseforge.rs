@@ -46,6 +46,9 @@ pub struct ModInfo {
     pub id: u64,
     #[serde(default)]
     pub name: String,
+    /// URL name, e.g. `leatrix-plus` (curseforge.com/wow/addons/<slug>).
+    #[serde(default)]
+    pub slug: String,
     #[serde(default)]
     pub summary: String,
     #[serde(default)]
@@ -519,6 +522,84 @@ pub fn latest_listing(m: &ModInfo, prerelease: bool) -> Option<Listing> {
     None
 }
 
+/// Where to send someone who has to download an addon themselves (link-only
+/// rows). Never the bare project page: on a project with several editions its
+/// big Download button serves the Main File, which is usually the Retail
+/// build, and that is how Retail Leatrix ended up in a Forever install
+/// (2026-11-30). `exact` = the URL downloads the newest Forever file itself;
+/// otherwise it is the project's file list and the user has to pick the
+/// Forever file.
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
+pub struct GetLink {
+    pub url: String,
+    pub exact: bool,
+}
+
+/// The project's URL name: `slug`, else the last part of its website link.
+/// Only [a-z0-9-], so nothing odd can end up in the URL.
+fn slug_of(m: &ModInfo) -> Option<String> {
+    let from_site = m
+        .links
+        .website_url
+        .split("/wow/addons/")
+        .nth(1)
+        .map(|rest| rest.split(['/', '?', '#']).next().unwrap_or(""));
+    [Some(m.slug.as_str()), from_site]
+        .into_iter()
+        .flatten()
+        .map(|s| s.trim().to_ascii_lowercase())
+        .find(|s| !s.is_empty() && s.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-'))
+}
+
+/// The newest Forever file id of the preferred kind (stable first unless the
+/// user takes pre-releases), from the files and the file index together.
+/// File ids only grow, so the highest id is the newest upload.
+fn forever_file_id(m: &ModInfo, prerelease: bool) -> Option<u64> {
+    for kind in release_order(prerelease) {
+        let from_files = m.latest_files.iter().filter(|f| f.release_type == kind && is_forever(f)).map(|f| f.id);
+        let from_index = m
+            .latest_files_indexes
+            .iter()
+            .filter(|i| i.release_type == kind && i.game_version_type_id == Some(FOREVER_TYPE))
+            .map(|i| i.file_id);
+        if let Some(id) = from_files.chain(from_index).filter(|id| *id > 0).max() {
+            return Some(id);
+        }
+    }
+    None
+}
+
+/// The link for a row AddonForge can't download itself. Reads the mod we
+/// already hold (the update check's batch or a search page): no request.
+pub fn get_link(m: &ModInfo, prerelease: bool) -> Option<GetLink> {
+    let slug = slug_of(m)?;
+    Some(match forever_file_id(m, prerelease) {
+        Some(file) => GetLink { url: format!("https://www.curseforge.com/wow/addons/{slug}/download/{file}"), exact: true },
+        None => GetLink { url: format!("https://www.curseforge.com/wow/addons/{slug}/files/all"), exact: false },
+    })
+}
+
+/// The best link without the mod's API record (CurseForge off in this build,
+/// or not fetched yet): the file list when a curseforge.com/wow/addons/<slug>
+/// address is known, else the project page. Never `exact`.
+pub fn fallback_link(id: u64, website: Option<&str>) -> GetLink {
+    let probe = ModInfo { links: Links { website_url: website.unwrap_or_default().to_string() }, ..Default::default() };
+    match slug_of(&probe) {
+        Some(slug) => GetLink { url: format!("https://www.curseforge.com/wow/addons/{slug}/files/all"), exact: false },
+        None => GetLink { url: project_url(id), exact: false },
+    }
+}
+
+/// `get_link` from the in-memory cache when the mod is there, else `fallback_link`.
+pub fn link_for(id: u64, website: Option<&str>, prerelease: bool) -> GetLink {
+    cached(id)
+        .and_then(|m| get_link(&m, prerelease))
+        .unwrap_or_else(|| fallback_link(id, website))
+}
+
+/// Said under a row whose link can't pick the file itself.
+pub const PICK_FOREVER: &str = "On CurseForge, pick the file marked Forever, not the main Download button.";
+
 /// The mod as last fetched, while it is still in the in-memory cache. Used by
 /// link-only rows, which read the update-check batch instead of asking again.
 pub fn cached_info(id: u64) -> Option<ModInfo> {
@@ -552,6 +633,44 @@ pub async fn resolve(client: &reqwest::Client, id: u64, prerelease: bool) -> any
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn link_only_rows_open_the_exact_forever_file_never_the_main_file() {
+        // Leatrix Plus on 2026-11-30: Main File 12.1.20 is Retail; the Forever
+        // build 1.60.38-forever is file 9820759. Downloads are opted out.
+        let m = ModInfo {
+            id: 5,
+            slug: "leatrix-plus".into(),
+            allow_mod_distribution: Some(false),
+            latest_files: vec![
+                file(9800001, "12.1.20", 1, &[517], None, "2026-11-26"),
+                file(9700000, "1.60.30-forever", 1, &[FOREVER_TYPE], None, "2026-11-01"),
+            ],
+            latest_files_indexes: vec![
+                FileIndex { file_id: 9800001, release_type: 1, game_version_type_id: Some(517) },
+                FileIndex { file_id: 9820759, release_type: 1, game_version_type_id: Some(FOREVER_TYPE) },
+                FileIndex { file_id: 9830000, release_type: 2, game_version_type_id: Some(FOREVER_TYPE) },
+            ],
+            ..Default::default()
+        };
+        let exact = GetLink { url: "https://www.curseforge.com/wow/addons/leatrix-plus/download/9820759".into(), exact: true };
+        assert_eq!(get_link(&m, false), Some(exact));
+        // Pre-release mode prefers the beta Forever file.
+        assert_eq!(get_link(&m, true).unwrap().url, "https://www.curseforge.com/wow/addons/leatrix-plus/download/9830000");
+        // No Forever file known: the file list, never the project page.
+        let retail_only = ModInfo { latest_files_indexes: vec![], latest_files: vec![m.latest_files[0].clone()], ..m.clone() };
+        assert_eq!(get_link(&retail_only, false),
+            Some(GetLink { url: "https://www.curseforge.com/wow/addons/leatrix-plus/files/all".into(), exact: false }));
+        // Slug from the website link when the field is missing; junk is refused.
+        let from_site = ModInfo {
+            slug: String::new(),
+            links: Links { website_url: "https://www.curseforge.com/wow/addons/leatrix-maps".into() },
+            ..retail_only.clone()
+        };
+        assert!(get_link(&from_site, false).unwrap().url.contains("/leatrix-maps/files/all"));
+        let junk = ModInfo { slug: "../x?y".into(), links: Links::default(), ..retail_only };
+        assert_eq!(get_link(&junk, false), None);
+    }
 
     #[test]
     fn fingerprint_matches_need_the_folder_name_and_its_own_fingerprint() {

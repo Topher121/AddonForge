@@ -437,6 +437,14 @@ fn build_packages(st: &AppState, cat: &Catalog, folders: &[AddonFolder]) -> Vec<
                 note = n;
             }
         }
+        // Link-only rows must never send people to the project page's main
+        // Download button, which serves the Retail build on multi-edition projects.
+        let curse_link = (status == "curse-only")
+            .then(|| curse_id.map(|c| sources::curseforge::link_for(c, entry.and_then(|e| e.url.as_deref()), st.allow_prerelease)))
+            .flatten();
+        if curse_link.as_ref().is_some_and(|l| !l.exact) {
+            note = format!("{} {}", note.trim_end(), sources::curseforge::PICK_FOREVER);
+        }
         let mut folder_names: Vec<String> = fs.iter().map(|f| f.folder.clone()).collect();
         folder_names.sort();
         out.push(Package {
@@ -451,9 +459,9 @@ fn build_packages(st: &AppState, cat: &Catalog, folders: &[AddonFolder]) -> Vec<
             author: primary.author.clone(),
             notes: entry.map(|e| e.desc.clone()).filter(|d| !d.is_empty()).or_else(|| primary.notes.clone()),
             source_label: source.as_ref().map(|s| s.label()).unwrap_or_default(),
-            source_url: source
-                .as_ref()
-                .map(|s| s.url())
+            source_url: curse_link
+                .map(|l| l.url)
+                .or_else(|| source.as_ref().map(|s| s.url()))
                 .or_else(|| curse_id.map(|c| format!("https://www.curseforge.com/projects/{c}")))
                 .or_else(|| entry.and_then(|e| e.url.clone())),
             source,
@@ -686,7 +694,22 @@ fn later_version(installed: &str, remote: &str) -> bool {
 /// published. Reads the update-check batch that is already in memory: no extra
 /// request, nothing written to disk, and never a download link.
 fn curse_listing_into(pkg: &mut Package, prerelease: bool) {
-    let Some(id) = pkg.curse_id else { return };
+    let Some(id) = pkg.curse_id.or(match &pkg.source {
+        Some(Source::Curse(c)) => Some(*c),
+        _ => None,
+    }) else {
+        return;
+    };
+    // The update check's batch is in the cache now: point the row at the exact
+    // Forever file, or at the file list with a line saying which one to pick.
+    let link = sources::curseforge::link_for(id, pkg.source_url.as_deref(), prerelease);
+    let pick = sources::curseforge::PICK_FOREVER;
+    if link.exact {
+        pkg.note = pkg.note.replace(pick, "").trim_end().to_string();
+    } else if !pkg.note.contains(pick) {
+        pkg.note = format!("{} {pick}", pkg.note.trim_end()).trim_start().to_string();
+    }
+    pkg.source_url = Some(link.url);
     let Some(listing) = sources::curseforge::cached_info(id)
         .and_then(|m| sources::curseforge::latest_listing(&m, prerelease))
     else {
@@ -708,7 +731,7 @@ fn curse_listing_into(pkg: &mut Package, prerelease: bool) {
     match installed.as_deref() {
         Some(have) if later_version(have, &listing.version) => {
             pkg.status = "curse-update".into();
-            pkg.note = format!("{} is on CurseForge; you have {have}. Open its page to download it.", listing.version);
+            pkg.note = format!("{} is on CurseForge; you have {have}. The CurseForge link downloads it.", listing.version);
         }
         Some(have) => pkg.note = format!("CurseForge lists {}; you have {have}.", listing.version),
         None => pkg.note = format!("CurseForge lists {}.", listing.version),
@@ -1168,9 +1191,37 @@ async fn refresh_fingerprints(app: &App) {
 async fn preview_zip(app: State<'_, Shared>, path: String) -> Result<serde_json::Value, String> {
     let install = current_install(&app).await?;
     let addons = addons_dir(&install);
-    let plan = tokio::task::spawn_blocking(move || install::local_zip(Path::new(&path), &addons, None))
+    let zip_name = Path::new(&path).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+    let (plan, tocs) = tokio::task::spawn_blocking(move || install::preview_local_zip(Path::new(&path), &addons))
         .await.map_err(err)?.map_err(err)?;
-    Ok(serde_json::json!({ "plan": plan, "install": install }))
+    // Is the download for the selected game? A Retail-only zip in a Forever
+    // folder installs fine and then shows as Incompatible in the game.
+    let flavor = wow::describe_install(Path::new(&install)).map(|i| i.flavor).unwrap_or_default();
+    let client = wow::client_interface(Path::new(&install));
+    let game = match (&client, flavor.as_str()) {
+        (Some((v, _)), "forever") => format!("WoW: Forever {v}"),
+        (None, "forever") => "WoW: Forever".to_string(),
+        (Some((v, _)), _) => format!("this game ({v})"),
+        (None, _) => "this game".to_string(),
+    };
+    let wrong: Vec<serde_json::Value> = tocs
+        .iter()
+        .filter(|af| wow::fits_game(af, &flavor, client.as_ref().map(|c| c.1)) == Some(false))
+        .map(|af| {
+            let mut made_for: Vec<String> = Vec::new();
+            for n in &af.interfaces {
+                let label = format!("{} {}", wow::edition_name(*n), wow::interface_version(*n));
+                if !made_for.contains(&label) {
+                    made_for.push(label);
+                }
+            }
+            serde_json::json!({ "folder": af.folder, "made_for": made_for })
+        })
+        .collect();
+    if !wrong.is_empty() {
+        logi!("zip preview {zip_name}: {} folder(s) not for {game}", wrong.len());
+    }
+    Ok(serde_json::json!({ "plan": plan, "install": install, "game": game, "wrong_edition": wrong }))
 }
 
 #[tauri::command]
@@ -1358,6 +1409,22 @@ async fn catalog_curse_downloads(app: State<'_, Shared>) -> Result<HashMap<Strin
             let m = sources::curseforge::cached_info(e.curse?)?;
             Some((e.id.clone(), m.download_count))
         })
+        .collect())
+}
+
+/// Where each link-only catalogue entry's CurseForge link should go: the
+/// exact Forever file when CurseForge's record is cached (it is after
+/// `catalog_curse_downloads`), else the file list. No request of its own.
+#[tauri::command]
+async fn catalog_curse_links(app: State<'_, Shared>) -> Result<HashMap<String, sources::curseforge::GetLink>, String> {
+    let cat = catalog_cached(&app).await;
+    let prerelease = app.state.lock().await.allow_prerelease;
+    let curse_usable = sources::curseforge::available();
+    Ok(cat
+        .addons
+        .iter()
+        .filter(|e| e.curse.is_some() && e.github.is_none() && e.wowi.is_none() && e.tukui.is_none() && (e.curse_locked || !curse_usable))
+        .map(|e| (e.id.clone(), sources::curseforge::link_for(e.curse.unwrap(), e.url.as_deref(), prerelease)))
         .collect())
 }
 
@@ -1575,7 +1642,15 @@ async fn curse_search(
                 authors: m.authors.iter().map(|a| a.name.as_str()).collect::<Vec<_>>().join(", "),
                 category: m.categories.first().map(|c| c.name.clone()).unwrap_or_default(),
                 downloads: m.download_count,
-                url: if m.links.website_url.is_empty() { sources::curseforge::project_url(m.id) } else { m.links.website_url.clone() },
+                // Rows we can't install link to the exact Forever file, not the
+                // project page whose main Download button is often Retail.
+                url: if installable {
+                    if m.links.website_url.is_empty() { sources::curseforge::project_url(m.id) } else { m.links.website_url.clone() }
+                } else {
+                    sources::curseforge::get_link(&m, st.allow_prerelease)
+                        .unwrap_or_else(|| sources::curseforge::fallback_link(m.id, Some(&m.links.website_url)))
+                        .url
+                },
                 installable,
                 catalog_id: entry.map(|e| e.id.clone()),
                 installed,
@@ -2333,6 +2408,7 @@ pub fn cli(args: &[String]) -> i32 {
                     "id": m.id, "name": m.name, "downloads": m.download_count,
                     "distribution": m.allow_mod_distribution,
                     "pick": format!("{:?}", sources::curseforge::pick_file(m, st.allow_prerelease)),
+                    "get": sources::curseforge::get_link(m, st.allow_prerelease),
                 })).collect()))
             }
             "curse" => {
@@ -2455,6 +2531,7 @@ pub fn run() {
             update_package,
             catalog_list,
             catalog_curse_downloads,
+            catalog_curse_links,
             bundles,
             curse_search,
             install_curse,

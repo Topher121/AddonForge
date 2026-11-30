@@ -64,6 +64,44 @@ pub fn client_interface(product_dir: &Path) -> Option<(String, u32)> {
     parse_build_info(&text, &product)
 }
 
+/// "1.60.1" from 16001, "12.1.5" from 120105.
+pub fn interface_version(n: u32) -> String {
+    format!("{}.{}.{}", n / 10000, (n / 100) % 100, n % 100)
+}
+
+/// Which game an `## Interface:` number belongs to, in words people know.
+pub fn edition_name(n: u32) -> &'static str {
+    match n {
+        16000..=16999 => "Forever",
+        10000..=19999 => "Classic Era",
+        20000..=29999 => "Burning Crusade Classic",
+        30000..=39999 => "Wrath Classic",
+        40000..=49999 => "Cataclysm Classic",
+        50000..=59999 => "Mists Classic",
+        n if n >= 60000 => "Retail",
+        _ => "an unknown version",
+    }
+}
+
+/// Does this addon folder say it runs on the selected game? `Some(false)` only
+/// when its TOCs list interface numbers and none of them is for this game;
+/// `None` when it can't tell (no numbers, or the game's own number unknown).
+/// Forever: a Forever-range number or a `_Forever`/`_Camelot` TOC. Other
+/// games: a number with the same major.minor as the client's.
+pub fn fits_game(af: &AddonFolder, flavor: &str, client: Option<u32>) -> Option<bool> {
+    if af.supports_forever() && flavor == "forever" {
+        return Some(true);
+    }
+    if af.interfaces.is_empty() {
+        return None;
+    }
+    if flavor == "forever" {
+        return Some(false);
+    }
+    let c = client?;
+    Some(af.interfaces.iter().any(|n| n / 100 == c / 100))
+}
+
 fn parse_build_info(text: &str, product: &str) -> Option<(String, u32)> {
     let mut lines = text.lines();
     let header: Vec<&str> = lines.next()?.split('|').map(|h| h.split('!').next().unwrap_or("")).collect();
@@ -356,6 +394,49 @@ fn parse_toc(path: &Path, into: &mut AddonFolder) -> bool {
 }
 
 /// Scan `<install>\Interface\AddOns` and parse each folder's TOC.
+/// Read one addon folder's TOCs (Forever-suffix TOC first, then the plain one,
+/// then any *.toc). None when the folder holds no TOC at all.
+pub fn read_addon_dir(p: &Path, name: &str) -> Option<AddonFolder> {
+    let name = name.to_string();
+    let mut af = AddonFolder { folder: name.clone(), ..Default::default() };
+    // Forever-specific TOC first so its Interface/Version win.
+    for suf in FOREVER_TOC_SUFFIXES {
+        let candidate = p.join(format!("{name}{suf}.toc"));
+        if candidate.is_file() {
+            af.forever_toc = true;
+            parse_toc(&candidate, &mut af);
+        }
+    }
+    let generic = p.join(format!("{name}.toc"));
+    let mut any = af.forever_toc;
+    if generic.is_file() {
+        any |= parse_toc(&generic, &mut af);
+    }
+    if !any {
+        // Case-insensitive fallback: any *.toc in the folder.
+        if let Ok(inner) = fs::read_dir(p) {
+            for f in inner.flatten() {
+                let fname = f.file_name().to_string_lossy().to_string();
+                if fname.to_ascii_lowercase().ends_with(".toc") {
+                    any |= parse_toc(&f.path(), &mut af);
+                    let stem = fname.trim_end_matches(".toc").trim_end_matches(".TOC");
+                    if FOREVER_TOC_SUFFIXES.iter().any(|s| stem.ends_with(s)) {
+                        af.forever_toc = true;
+                    }
+                }
+            }
+        }
+    }
+    if !any {
+        return None; // not an addon folder
+    }
+    if af.title.is_empty() {
+        af.title = name.clone();
+    }
+    af.forever_interface = af.interfaces.iter().any(|n| FOREVER_INTERFACE_RANGE.contains(n));
+    Some(af)
+}
+
 pub fn scan_addons(install: &Path) -> Vec<AddonFolder> {
     let addons = install.join("Interface").join("AddOns");
     let Ok(rd) = fs::read_dir(&addons) else { return Vec::new() };
@@ -369,43 +450,9 @@ pub fn scan_addons(install: &Path) -> Vec<AddonFolder> {
         if name.starts_with('.') || name.starts_with("Blizzard_") {
             continue;
         }
-        let mut af = AddonFolder { folder: name.clone(), ..Default::default() };
-        // Forever-specific TOC first so its Interface/Version win.
-        for suf in FOREVER_TOC_SUFFIXES {
-            let candidate = p.join(format!("{name}{suf}.toc"));
-            if candidate.is_file() {
-                af.forever_toc = true;
-                parse_toc(&candidate, &mut af);
-            }
+        if let Some(af) = read_addon_dir(&p, &name) {
+            out.push(af);
         }
-        let generic = p.join(format!("{name}.toc"));
-        let mut any = af.forever_toc;
-        if generic.is_file() {
-            any |= parse_toc(&generic, &mut af);
-        }
-        if !any {
-            // Case-insensitive fallback: any *.toc in the folder.
-            if let Ok(inner) = fs::read_dir(&p) {
-                for f in inner.flatten() {
-                    let fname = f.file_name().to_string_lossy().to_string();
-                    if fname.to_ascii_lowercase().ends_with(".toc") {
-                        any |= parse_toc(&f.path(), &mut af);
-                        let stem = fname.trim_end_matches(".toc").trim_end_matches(".TOC");
-                        if FOREVER_TOC_SUFFIXES.iter().any(|s| stem.ends_with(s)) {
-                            af.forever_toc = true;
-                        }
-                    }
-                }
-            }
-        }
-        if !any {
-            continue; // not an addon folder
-        }
-        if af.title.is_empty() {
-            af.title = name.clone();
-        }
-        af.forever_interface = af.interfaces.iter().any(|n| FOREVER_INTERFACE_RANGE.contains(n));
-        out.push(af);
     }
     out.sort_by(|a, b| a.folder.to_ascii_lowercase().cmp(&b.folder.to_ascii_lowercase()));
     out
@@ -414,6 +461,28 @@ pub fn scan_addons(install: &Path) -> Vec<AddonFolder> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn retail_only_folders_do_not_fit_forever() {
+        let f = |ifaces: &[u32], forever_toc: bool| AddonFolder {
+            interfaces: ifaces.to_vec(),
+            forever_toc,
+            forever_interface: ifaces.iter().any(|n| FOREVER_INTERFACE_RANGE.contains(n)),
+            ..Default::default()
+        };
+        // Leatrix Plus 12.1.20 (the Retail main file): Incompatible in Forever.
+        assert_eq!(fits_game(&f(&[120105, 120107], false), "forever", Some(16001)), Some(false));
+        assert_eq!(fits_game(&f(&[16001], false), "forever", Some(16001)), Some(true));
+        assert_eq!(fits_game(&f(&[11509, 16001, 120107], false), "forever", None), Some(true));
+        assert_eq!(fits_game(&f(&[120107], true), "forever", Some(16001)), Some(true));
+        assert_eq!(fits_game(&f(&[], false), "forever", Some(16001)), None);
+        assert_eq!(fits_game(&f(&[11509], false), "classic", Some(11509)), Some(true));
+        assert_eq!(fits_game(&f(&[120107], false), "classic", Some(11509)), Some(false));
+        assert_eq!(fits_game(&f(&[120107], false), "classic", None), None);
+        assert_eq!(edition_name(120107), "Retail");
+        assert_eq!(edition_name(11509), "Classic Era");
+        assert_eq!(interface_version(120105), "12.1.5");
+    }
 
     #[test]
     fn reads_the_client_interface_from_build_info() {
