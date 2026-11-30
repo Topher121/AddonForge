@@ -572,13 +572,12 @@ fn apply_remote(pkg: &mut Package, mut remote: Remote, vouched: Option<bool>) {
     if remote.forever == Some(false) && vouched == Some(true) {
         remote.forever = None;
     }
-    let available = normalize_version(&remote.version);
     let same = [
         pkg.installed_version.as_deref(),
         pkg.installed_bundle_version.as_deref(),
         pkg.installed_curse_file.as_deref(),
     ]
-    .into_iter().flatten().any(|v| normalize_version(v) == available);
+    .into_iter().flatten().any(|v| sources::same_version(v, &remote.version));
     pkg.update_available = !same;
     pkg.status = if same { "ok".into() } else { "update".into() };
     pkg.note = match remote.forever {
@@ -724,7 +723,7 @@ fn curse_listing_into(pkg: &mut Package, prerelease: bool) {
     let same = installed
         .iter()
         .chain(pkg.installed_curse_file.iter())
-        .any(|v| normalize_version(v) == normalize_version(&listing.version));
+        .any(|v| sources::same_version(v, &listing.version));
     if same {
         return;
     }

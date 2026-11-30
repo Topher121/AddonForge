@@ -111,6 +111,34 @@ pub fn normalize_version(v: &str) -> String {
     v.trim().trim_start_matches(['v', 'V']).trim().to_ascii_lowercase()
 }
 
+/// Is the installed version the one the source offers? CurseForge names its
+/// files "<Addon>-<version>" ("CozyFire-0.10.7"), so a TOC version of "0.10.7"
+/// counts as the same when the file name is the addon name, a separator, and
+/// exactly that version. Anything looser (same digits, different suffix such
+/// as "-beta") still counts as different.
+pub fn same_version(installed: &str, remote: &str) -> bool {
+    let strip = |v: &str| {
+        let v = normalize_version(v);
+        v.strip_suffix(".zip").map(str::to_string).unwrap_or(v)
+    };
+    let (a, b) = (strip(installed), strip(remote));
+    if a.is_empty() || b.is_empty() {
+        return false;
+    }
+    if a == b {
+        return true;
+    }
+    // "<name><sep>[v]<version>" in either direction.
+    let wraps = |long: &str, short: &str| {
+        let Some(head) = long.strip_suffix(short) else { return false };
+        let head = head.strip_suffix('v').unwrap_or(head);
+        short.chars().next().is_some_and(|c| c.is_ascii_digit())
+            && head.len() > 1
+            && head.ends_with(['-', '_', ' '])
+    };
+    wraps(&b, &a) || wraps(&a, &b)
+}
+
 /// Turn "https://github.com/owner/repo/..." or "owner/repo" into "owner/repo".
 pub fn parse_github_repo(input: &str) -> Option<String> {
     let s = input.trim().trim_end_matches('/');
@@ -159,6 +187,24 @@ pub fn checked_source(source: Source) -> Result<Source, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn curseforge_file_names_match_the_toc_version() {
+        // Kevin Rizzo's report 2026-11-30: CozyFire 0.10.7 showed "update available".
+        assert!(same_version("0.10.7", "CozyFire-0.10.7"));
+        assert!(same_version("12.2.0", "Questie-v12.2.0"));
+        assert!(same_version("v1.2.3", "1.2.3"));
+        assert!(same_version("Bartender4-4.16.0", "4.16.0"));
+        assert!(same_version("1.0.0", "Better Forever Chat 1.0.0"));
+        assert!(same_version("2.1.4", "Better-Vendor-Price-2.1.4.zip"));
+        // Still different: another version, a suffix, or a longer number.
+        assert!(!same_version("0.10.6", "CozyFire-0.10.7"));
+        assert!(!same_version("0.10.7", "CozyFire-0.10.7-beta"));
+        assert!(!same_version("0.7", "CozyFire-0.10.7"));
+        assert!(!same_version("10.7", "CozyFire-0.10.7"));
+        assert!(!same_version("", "CozyFire-0.10.7"));
+        assert!(!same_version("1.60.38", "1.60.38-forever"));
+    }
+
     #[test]
     fn imported_sources_are_checked() {
         let github = |r: &str| Source::Github(r.into());
