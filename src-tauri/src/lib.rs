@@ -95,6 +95,9 @@ pub struct Package {
     /// ok | update | curse-update | unknown | curse-only | no-source | no-key | error | checking
     pub status: String,
     pub note: String,
+    /// Helper scripts the last install left out (only set on install results).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub skipped: Vec<String>,
 }
 
 fn addons_dir(install: &str) -> PathBuf {
@@ -481,6 +484,7 @@ fn build_packages(st: &AppState, cat: &Catalog, folders: &[AddonFolder]) -> Vec<
             update_available: false,
             status,
             note,
+            skipped: Vec::new(),
         });
     }
     out.sort_by(|a, b| a.name.to_ascii_lowercase().cmp(&b.name.to_ascii_lowercase()));
@@ -1268,6 +1272,32 @@ async fn install_from(
     asset_hint: Option<&str>,
     allow_non_forever: bool,
 ) -> Result<Installed, String> {
+    install_reporting(app, key, src, asset_hint, allow_non_forever).await.map(|(rec, _)| rec)
+}
+
+/// Install, then hand the UI the refreshed row plus any helper scripts the
+/// safety scan left out, so it can say so.
+async fn install_package(
+    app: &App,
+    key: &str,
+    src: &Source,
+    asset_hint: Option<&str>,
+    allow_non_forever: bool,
+) -> Result<Package, String> {
+    let (_, skipped) = install_reporting(app, key, src, asset_hint, allow_non_forever).await?;
+    let mut p = refreshed(app, key).await?;
+    p.skipped = skipped;
+    Ok(p)
+}
+
+/// `install_from`, also returning the helper scripts left out of the zip.
+async fn install_reporting(
+    app: &App,
+    key: &str,
+    src: &Source,
+    asset_hint: Option<&str>,
+    allow_non_forever: bool,
+) -> Result<(Installed, Vec<String>), String> {
     let install = current_install(app).await?;
     let addons = addons_dir(&install);
     let st = app.state.lock().await.clone();
@@ -1319,7 +1349,7 @@ async fn install_from(
         protected_package_folders(&fresh, &[], key)
     };
     let addons2 = addons.clone();
-    let folders = tokio::task::spawn_blocking(move || install::place_locked(&zip, &addons2, &protected))
+    let placed = tokio::task::spawn_blocking(move || install::place_locked(&zip, &addons2, &protected))
         .await
         .map_err(err)?
         .map_err(|e| {
@@ -1330,14 +1360,14 @@ async fn install_from(
         source: src.kind().into(),
         source_id: src.id(),
         version: remote.version.clone(),
-        folders,
+        folders: placed.folders,
         installed_at: state::now_secs(),
     };
     let (key_owned, rec_saved) = (key.to_string(), rec.clone());
     change_settings(app, move |st| record_install(st, &key_owned, &rec_saved)).await?;
     drop(lock);
     logi!("installed {key} {} ({} folders)", rec.version, rec.folders.len());
-    Ok(rec)
+    Ok((rec, placed.skipped))
 }
 
 async fn refreshed(app: &App, key: &str) -> Result<Package, String> {
@@ -1366,8 +1396,7 @@ async fn update_package(
     let cat = catalog_cached(&app).await;
     let (hint, _) = entry_hint(&cat, &pkg);
     auto_backup(&app).await;
-    install_from(&app, &key, &src, hint.as_deref(), allow_non_forever.unwrap_or(false)).await?;
-    refreshed(&app, &key).await
+    install_package(&app, &key, &src, hint.as_deref(), allow_non_forever.unwrap_or(false)).await
 }
 
 #[derive(Serialize, Clone)]
@@ -1674,8 +1703,7 @@ async fn install_curse(
     let st = app.state.lock().await.clone();
     let src = Source::Curse(id);
     let key = key_for_source(&cat, &st, &src, None);
-    install_from(&app, &key, &src, None, allow_non_forever.unwrap_or(false)).await?;
-    refreshed(&app, &key).await
+    install_package(&app, &key, &src, None, allow_non_forever.unwrap_or(false)).await
 }
 
 /// The source the user picked in the Find addons row ("github", "curse",
@@ -1721,8 +1749,7 @@ async fn install_catalog(
             .ok_or_else(|| "This catalogue entry has no downloadable source".to_string())?,
     };
     let key = key_for_source(&cat, &st, &src, None);
-    install_from(&app, &key, &src, e.asset_hint.as_deref(), allow_non_forever.unwrap_or(false)).await?;
-    refreshed(&app, &key).await
+    install_package(&app, &key, &src, e.asset_hint.as_deref(), allow_non_forever.unwrap_or(false)).await
 }
 
 /// Install straight from a source the user typed or imported.
@@ -1737,8 +1764,7 @@ async fn install_source(
     let cat = catalog_cached(&app).await;
     let st = app.state.lock().await.clone();
     let key = key_for_source(&cat, &st, &source, key.as_deref());
-    install_from(&app, &key, &source, None, allow_non_forever.unwrap_or(false)).await?;
-    refreshed(&app, &key).await
+    install_package(&app, &key, &source, None, allow_non_forever.unwrap_or(false)).await
 }
 
 #[tauri::command]
@@ -1754,8 +1780,7 @@ async fn install_github(
     let src = Source::Github(repo);
     let st = app.state.lock().await.clone();
     let key = key_for_source(&cat, &st, &src, None);
-    install_from(&app, &key, &src, None, allow_non_forever.unwrap_or(false)).await?;
-    refreshed(&app, &key).await
+    install_package(&app, &key, &src, None, allow_non_forever.unwrap_or(false)).await
 }
 
 #[tauri::command]
@@ -3180,7 +3205,7 @@ mod tests {
                 archive.write_all(contents.as_bytes()).unwrap();
             }
             archive.finish().unwrap();
-            let mut folders = install::place(&zip_path, &addons, &protected).unwrap();
+            let mut folders = install::place(&zip_path, &addons, &protected).unwrap().folders;
             folders.sort();
             assert_eq!(folders, vec!["Atlas", "AtlasData", "AtlasLayout"]);
             assert_eq!(fs::read_to_string(addons.join("AtlasData").join("data.lua")).unwrap(), format!("database {data_version}"));

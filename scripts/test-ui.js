@@ -516,6 +516,21 @@ assert.ok(parseFloat(menu.style.right) >= 12, 'Options stay inside the right edg
   await retailZip;
   assert.equal(invokeCalls.filter(c => c.command === 'install_zip').length, 0);
 
+  // A zip with a helper script (Skillet's .py): the dialog says it is left out, not refused.
+  invokeCalls.length = 0;
+  invokeReply = (command) => Promise.resolve(command === 'preview_zip'
+    ? { install: 'QA/game', game: 'WoW: Forever', plan: { digest: 's', folders: [['Skillet', false]], skipped: ['Skillet/tools/locale.py'] } }
+    : []);
+  const skilletZip = run(`importZips(['QA/Skillet.zip'])`);
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.match(element('modal-text').innerHTML, /Left out: Skillet\/tools\/locale\.py\. It's a script WoW never loads/);
+  assert.equal(element('modal-yes').textContent, 'Install ZIP');
+  element('modal-no').onclick();
+  await skilletZip;
+  assert.equal(run(`leftOut(['Skillet/tools/locale.py'])`), ". Left out locale.py: it's a script WoW never loads");
+  assert.equal(run(`leftOut(['a.py', 'b.sh'])`), '. Left out 2 scripts WoW never loads');
+  assert.equal(run(`leftOut(undefined)`), '');
+
   // Several ZIPs: one question naming each file, then each installs in turn.
   invokeCalls.length = 0;
   invokeReply = (command, args) => Promise.resolve(command === 'preview_zip'

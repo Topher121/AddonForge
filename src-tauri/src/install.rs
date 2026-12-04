@@ -5,8 +5,10 @@
 //!    same-volume rename (atomic per folder), never a slow cross-drive copy;
 //!  - existing folders are moved aside first and restored if anything fails;
 //!  - the zip crate refuses paths that escape the extraction directory;
-//!  - the extracted tree is scanned and refused if it contains anything
-//!    executable (addons are Lua, XML, TOC and media, nothing else);
+//!  - the extracted tree is scanned: a program (exe, dll, Mach-O, app bundle,
+//!    symlink) refuses the whole install; a helper script or shortcut the game
+//!    never loads (an author's .py build tool, say) is left out and reported,
+//!    so nothing runnable ever reaches the AddOns folder;
 //!  - SavedVariables live in `WTF\`, which we never touch.
 
 use anyhow::{anyhow, Context};
@@ -27,6 +29,23 @@ const FORBIDDEN_EXT: &[&str] = &[
     "pyw", "mjs", "cjs", "url", "chm", "msc", "msix", "msixbundle", "appx", "appxbundle", "wsc", "ws",
     "psd1", "application", "gadget", "iso", "img", "vhd", "vhdx",
 ];
+
+/// Scripts and shortcuts WoW never loads. Authors sometimes leave a build or
+/// release helper in the zip (Skillet ships a .py), so these are left out of
+/// the install instead of refusing the addon. Everything else in
+/// FORBIDDEN_EXT is a program and still refuses the whole zip.
+const SKIPPABLE_EXT: &[&str] = &[
+    "py", "pyw", "sh", "bat", "cmd", "ps1", "psm1", "psd1", "vbs", "vbe", "js", "jse", "mjs", "cjs",
+    "wsf", "wsh", "ws", "wsc", "hta", "lnk", "url", "reg", "inf", "command", "tool", "terminal",
+];
+
+/// What the safety scan found in an extracted zip.
+#[derive(Debug, Default)]
+pub struct ScanReport {
+    pub files: usize,
+    /// Paths (relative to the zip root, `/`-separated) left out of the install.
+    pub skipped: Vec<String>,
+}
 
 /// macOS bundles are directories; refuse folders with these extensions.
 const FORBIDDEN_DIR_EXT: &[&str] = &[
@@ -252,9 +271,13 @@ fn addon_dirs(extracted: &Path) -> anyhow::Result<Vec<PathBuf>> {
     Ok(with_toc)
 }
 
-/// Walk the extracted tree; refuse anything executable. Returns file count.
-pub fn safety_scan(root: &Path) -> anyhow::Result<usize> {
-    fn walk(root: &Path, dir: &Path, depth: usize, count: &mut usize) -> anyhow::Result<()> {
+/// Walk the extracted tree. Programs refuse the whole install; helper scripts
+/// the game never loads are deleted from the extracted copy and reported.
+pub fn safety_scan(root: &Path) -> anyhow::Result<ScanReport> {
+    fn rel(root: &Path, p: &Path) -> String {
+        p.strip_prefix(root).unwrap_or(p).to_string_lossy().replace('\\', "/")
+    }
+    fn walk(root: &Path, dir: &Path, depth: usize, report: &mut ScanReport, drop: &mut Vec<PathBuf>) -> anyhow::Result<()> {
         if depth > 32 {
             anyhow::bail!("zip nests folders absurdly deep");
         }
@@ -269,42 +292,37 @@ pub fn safety_scan(root: &Path) -> anyhow::Result<usize> {
                 if lower.contains('.') && FORBIDDEN_DIR_EXT.contains(&lower.rsplit('.').next().unwrap_or("")) {
                     anyhow::bail!(
                         "SAFETY: refused, the zip contains an application bundle ({}) which no WoW addon needs",
-                        p.strip_prefix(root).unwrap_or(&p).display()
+                        rel(root, &p)
                     );
                 }
-                walk(root, &p, depth + 1, count)?;
+                walk(root, &p, depth + 1, report, drop)?;
                 continue;
             }
-            *count += 1;
+            report.files += 1;
             let name = e.file_name().to_string_lossy().to_string();
             let lower = name.to_ascii_lowercase();
             // "foo.lua.exe" style double extensions are caught by taking the last one.
-            let ext = lower.rsplit('.').next().unwrap_or("");
-            if lower.contains('.') && FORBIDDEN_EXT.contains(&ext) {
+            let ext = if lower.contains('.') { lower.rsplit('.').next().unwrap_or("") } else { "" };
+            let forbidden = FORBIDDEN_EXT.contains(&ext);
+            let skippable = SKIPPABLE_EXT.contains(&ext);
+            if forbidden && !skippable {
                 anyhow::bail!(
                     "SAFETY: refused, the zip contains an executable file ({}) which no WoW addon needs",
-                    p.strip_prefix(root).unwrap_or(&p).display()
+                    rel(root, &p)
                 );
             }
-            // Windows and macOS also run by "magic": check the first bytes of anything unusual.
+            // Windows and macOS also run by "magic": check the first bytes of anything
+            // unusual, skippable scripts included (a .py that is really an exe is a program).
+            let mut script = skippable;
             if !matches!(ext, "lua" | "xml" | "toc" | "tga" | "blp" | "png" | "jpg" | "jpeg" | "gif" | "ttf" | "otf" | "mp3" | "ogg" | "wav" | "txt" | "md" | "json" | "html" | "css" | "csv") {
                 // Fail closed: a file we can't read (e.g. mode 0o111) can't be vetted.
-                let unreadable = || anyhow!("SAFETY: refused, cannot inspect {}", p.strip_prefix(root).unwrap_or(&p).display());
+                let unreadable = || anyhow!("SAFETY: refused, cannot inspect {}", rel(root, &p));
                 let mut f = fs::File::open(&p).map_err(|_| unreadable())?;
                 let mut head = [0u8; 4];
                 use std::io::Read;
                 let n = f.read(&mut head).map_err(|_| unreadable())?;
                 if n >= 2 && &head[..2] == b"MZ" {
-                    anyhow::bail!(
-                        "SAFETY: refused, {} is a Windows executable in disguise",
-                        p.strip_prefix(root).unwrap_or(&p).display()
-                    );
-                }
-                if n >= 2 && &head[..2] == b"#!" {
-                    anyhow::bail!(
-                        "SAFETY: refused, {} is a script in disguise",
-                        p.strip_prefix(root).unwrap_or(&p).display()
-                    );
+                    anyhow::bail!("SAFETY: refused, {} is a Windows executable in disguise", rel(root, &p));
                 }
                 // Mach-O 32/64-bit (both byte orders) and universal (32/64-bit) binaries.
                 if n == 4
@@ -313,18 +331,29 @@ pub fn safety_scan(root: &Path) -> anyhow::Result<usize> {
                         [0xFE, 0xED, 0xFA, 0xCE | 0xCF] | [0xCE | 0xCF, 0xFA, 0xED, 0xFE] | [0xCA, 0xFE, 0xBA, 0xBE | 0xBF]
                     )
                 {
-                    anyhow::bail!(
-                        "SAFETY: refused, {} is a macOS executable in disguise",
-                        p.strip_prefix(root).unwrap_or(&p).display()
-                    );
+                    anyhow::bail!("SAFETY: refused, {} is a macOS executable in disguise", rel(root, &p));
                 }
+                // A "#!" script (a release helper with no extension) is a script too.
+                if n >= 2 && &head[..2] == b"#!" {
+                    script = true;
+                }
+            }
+            if script {
+                report.skipped.push(rel(root, &p));
+                drop.push(p);
             }
         }
         Ok(())
     }
-    let mut count = 0;
-    walk(root, root, 0, &mut count)?;
-    Ok(count)
+    let mut report = ScanReport::default();
+    let mut drop = Vec::new();
+    walk(root, root, 0, &mut report, &mut drop)?;
+    // Fail closed: a script that can't be removed would be installed.
+    for p in &drop {
+        fs::remove_file(p).with_context(|| format!("SAFETY: refused, could not leave out {}", rel(root, p)))?;
+    }
+    report.skipped.sort();
+    Ok(report)
 }
 
 /// Extract `zip_path` and move its addon folders into `addons_dir`,
@@ -342,11 +371,19 @@ pub fn place(
     zip_path: &Path,
     addons_dir: &Path,
     protected_folders: &HashMap<String, String>,
-) -> anyhow::Result<Vec<String>> {
+) -> anyhow::Result<Placed> {
     // Held until this install has finished or rolled back, so no other copy of
     // the app can recover or remove its folders in the meantime.
     let _guard = lock_addons(addons_dir)?;
     place_locked(zip_path, addons_dir, protected_folders)
+}
+
+/// What an install put in place.
+#[derive(Debug, Default)]
+pub struct Placed {
+    pub folders: Vec<String>,
+    /// Helper scripts left out by the safety scan (relative zip paths).
+    pub skipped: Vec<String>,
 }
 
 /// Like `place`, for callers that already hold the addons lock.
@@ -354,7 +391,7 @@ pub fn place_locked(
     zip_path: &Path,
     addons_dir: &Path,
     protected_folders: &HashMap<String, String>,
-) -> anyhow::Result<Vec<String>> {
+) -> anyhow::Result<Placed> {
     fs::create_dir_all(addons_dir)?;
     let work = addons_dir.join(TMP_DIR).join(unique());
     let extract_dir = work.join("x");
@@ -366,12 +403,15 @@ pub fn place_locked(
     // kept in the work folder for clean_tmp to recover on the next start.
     let keep_backups = std::cell::Cell::new(false);
 
-    let result = (|| -> anyhow::Result<Vec<String>> {
+    let result = (|| -> anyhow::Result<Placed> {
         let file = fs::File::open(zip_path)?;
         let mut archive = zip::ZipArchive::new(file).context("not a valid zip")?;
         extract_limited(&mut archive, &extract_dir).context("extract failed")?;
-        let files = safety_scan(&extract_dir)?;
-        crate::logi!("zip ok: {} files, no executables", files);
+        let scan = safety_scan(&extract_dir)?;
+        crate::logi!("zip ok: {} files, no executables", scan.files);
+        if !scan.skipped.is_empty() {
+            crate::logi!("left out helper scripts the game never loads: {}", scan.skipped.join(", "));
+        }
 
         // Compare actual names case-insensitively, including on case-sensitive volumes.
         let on_disk: HashSet<String> = fs::read_dir(addons_dir)?
@@ -426,7 +466,7 @@ pub fn place_locked(
             }
             installed.push(name);
         }
-        Ok(installed)
+        Ok(Placed { folders: installed, skipped: scan.skipped })
     })();
 
     if !keep_backups.get() {
@@ -446,6 +486,9 @@ pub fn place_locked(
 pub struct ZipPlan {
     pub digest: String,
     pub folders: Vec<(String, bool)>,
+    /// Helper scripts the install will leave out (shown in the preview).
+    #[serde(default)]
+    pub skipped: Vec<String>,
 }
 
 pub fn local_zip(path: &Path, addons: &Path, approved: Option<&ZipPlan>) -> anyhow::Result<ZipPlan> {
@@ -493,7 +536,7 @@ fn local_zip_inner(
         fs::create_dir_all(&extracted)?;
         let mut archive = zip::ZipArchive::new(fs::File::open(&copy)?)?;
         extract_limited(&mut archive, &extracted)?;
-        safety_scan(&extracted)?;
+        let scan = safety_scan(&extracted)?;
         let mut seen = HashSet::new();
         let mut folders = Vec::new();
         for dir in addon_dirs(&extracted)? {
@@ -511,7 +554,7 @@ fn local_zip_inner(
             folders.push((name, exists));
         }
         folders.sort();
-        let plan = ZipPlan { digest: format!("{:x}", hash.finalize()), folders };
+        let plan = ZipPlan { digest: format!("{:x}", hash.finalize()), folders, skipped: scan.skipped };
         if let Some(approved) = approved {
             if approved != &plan { anyhow::bail!("The ZIP or installed folders changed. Preview the ZIP again before installing."); }
             place_locked(&copy, addons, &HashMap::new())?;
@@ -705,7 +748,7 @@ mod tests {
             ("Project-1.2/SharedData_Forever.toc", "## Version: 1\n"),
             ("Project-1.2/data.lua", "original database"),
         ]);
-        let installed = place(&zip, &addons, &protected).unwrap();
+        let installed = place(&zip, &addons, &protected).unwrap().folders;
         assert_eq!(installed, vec!["SharedData"]);
         assert_eq!(fs::read_to_string(addons.join("SharedData").join("SharedData_Forever.toc")).unwrap(), "## Version: 1\n");
         assert_eq!(fs::read_to_string(addons.join("SharedData").join("data.lua")).unwrap(), "original database");
@@ -743,7 +786,7 @@ mod tests {
             ("Bundle-1.2/Data/Data.toc", "## Version: 3\n"),
             ("Bundle-1.2/Data/new.lua", "new database"),
         ]);
-        let mut installed = place(&zip, &addons, &HashMap::new()).unwrap();
+        let mut installed = place(&zip, &addons, &HashMap::new()).unwrap().folders;
         installed.sort();
         assert_eq!(installed, vec!["Core", "Data"]);
         assert_eq!(fs::read_to_string(addons.join("Core").join("Core_Forever.toc")).unwrap(), "## Version: 2\n");
@@ -840,10 +883,12 @@ mod tests {
         let root = std::env::temp_dir().join(format!("af-types-{}", unique()));
         let addon = root.join("Evil");
         fs::create_dir_all(&addon).unwrap();
-        fs::write(addon.join("Evil.toc"), "## Interface: 16001\n").unwrap();
-        fs::write(addon.join("notes.lua"), "-- fine\n").unwrap();
+        fs::write(addon.join("Evil.toc"), "## Interface: 16001
+").unwrap();
+        fs::write(addon.join("notes.lua"), "-- fine
+").unwrap();
         assert!(safety_scan(&root).is_ok());
-        for name in ["run.pyw", "open.url", "help.chm", "console.msc", "pack.msix", "disk.iso", "SHOUT.MJS"] {
+        for name in ["help.chm", "console.msc", "pack.msix", "disk.iso", "LIB.DLL", "tool.jar", "x.lua.exe"] {
             let file = addon.join(name);
             fs::write(&file, "text, no magic bytes").unwrap();
             let err = safety_scan(&root).unwrap_err().to_string();
@@ -854,15 +899,92 @@ mod tests {
     }
 
     #[test]
-    fn safety_scan_refuses_shebang_and_app_bundle() {
+    fn safety_scan_leaves_out_helper_scripts_and_keeps_the_addon() {
+        // Skillet ships a .py release helper; the addon itself is fine.
+        let root = std::env::temp_dir().join(format!("af-skip-{}", unique()));
+        let addon = root.join("Skillet");
+        fs::create_dir_all(addon.join("tools")).unwrap();
+        fs::write(addon.join("Skillet.toc"), "## Interface: 16001
+").unwrap();
+        fs::write(addon.join("Skillet.lua"), "print(1)
+").unwrap();
+        for name in ["tools/locale.py", "run.pyw", "open.url", "SHOUT.MJS", "build.BAT", "release"] {
+            let body = if name == "release" { "#!/bin/sh
+echo hi
+" } else { "text, no magic bytes" };
+            fs::write(addon.join(name), body).unwrap();
+        }
+        let report = safety_scan(&root).unwrap();
+        assert_eq!(
+            report.skipped,
+            vec![
+                "Skillet/SHOUT.MJS", "Skillet/build.BAT", "Skillet/open.url",
+                "Skillet/release", "Skillet/run.pyw", "Skillet/tools/locale.py",
+            ]
+        );
+        assert_eq!(report.files, 8);
+        // Left out means gone from the extracted copy, so it can never be installed.
+        for name in ["tools/locale.py", "run.pyw", "open.url", "SHOUT.MJS", "build.BAT", "release"] {
+            assert!(!addon.join(name).exists(), "{name} should be removed");
+        }
+        assert!(addon.join("Skillet.lua").exists() && addon.join("Skillet.toc").exists());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn safety_scan_still_refuses_a_program_behind_a_script_name() {
+        let root = std::env::temp_dir().join(format!("af-skipmz-{}", unique()));
+        let addon = root.join("Evil");
+        fs::create_dir_all(&addon).unwrap();
+        fs::write(addon.join("Evil.toc"), "## Interface: 16001
+").unwrap();
+        fs::write(addon.join("helper.py"), [b'M', b'Z', 0x90, 0x00]).unwrap();
+        let err = safety_scan(&root).unwrap_err().to_string();
+        assert!(err.contains("Windows executable"), "{err}");
+        fs::write(addon.join("helper.py"), [0xCF, 0xFA, 0xED, 0xFE]).unwrap();
+        let err = safety_scan(&root).unwrap_err().to_string();
+        assert!(err.contains("macOS executable"), "{err}");
+        // A refused zip removes nothing: the whole install stops instead.
+        assert!(addon.join("helper.py").exists());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn place_installs_the_addon_without_its_helper_scripts() {
+        let root = std::env::temp_dir().join(format!("af-placeskip-{}", unique()));
+        let addons = root.join("AddOns");
+        fs::create_dir_all(&addons).unwrap();
+        let zip = root.join("Skillet.zip");
+        {
+            let mut archive = zip::ZipWriter::new(fs::File::create(&zip).unwrap());
+            for (name, body) in [
+                ("Skillet/Skillet.toc", "## Interface: 16001
+"),
+                ("Skillet/Skillet.lua", "print(1)
+"),
+                ("Skillet/tools/locale.py", "print('hi')
+"),
+            ] {
+                archive.start_file(name, zip::write::SimpleFileOptions::default()).unwrap();
+                archive.write_all(body.as_bytes()).unwrap();
+            }
+            archive.finish().unwrap();
+        }
+        let placed = place(&zip, &addons, &HashMap::new()).unwrap();
+        assert_eq!(placed.folders, vec!["Skillet"]);
+        assert_eq!(placed.skipped, vec!["Skillet/tools/locale.py"]);
+        assert!(addons.join("Skillet").join("Skillet.lua").exists());
+        assert!(!addons.join("Skillet").join("tools").join("locale.py").exists());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn safety_scan_refuses_app_bundle() {
         let root = std::env::temp_dir().join(format!("af-mac-{}", unique()));
         let addon = root.join("Evil");
         fs::create_dir_all(&addon).unwrap();
-        fs::write(addon.join("Evil.toc"), "## Interface: 16001\n").unwrap();
-        fs::write(addon.join("run"), "#!/bin/sh\necho hi\n").unwrap();
-        let err = safety_scan(&root).unwrap_err().to_string();
-        assert!(err.contains("script in disguise"), "{err}");
-        fs::remove_file(addon.join("run")).unwrap();
+        fs::write(addon.join("Evil.toc"), "## Interface: 16001
+").unwrap();
         fs::create_dir_all(addon.join("Helper.app").join("Contents")).unwrap();
         let err = safety_scan(&root).unwrap_err().to_string();
         assert!(err.contains("application bundle"), "{err}");

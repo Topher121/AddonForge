@@ -443,7 +443,7 @@ async function updateOne(p, allowNonForever = false, { bulk = false } = {}) {
     const fresh = await invoke("update_package", { key: p.key, allowNonForever });
     const i = packages.findIndex((x) => x.key === p.key);
     if (i >= 0) packages[i] = fresh;
-    if (!bulk) toast(svfixReminder(`${fresh.name} is now ${fresh.installed_version || "installed"}`));
+    if (!bulk) toast(svfixReminder(`${fresh.name} is now ${fresh.installed_version || "installed"}${leftOut(fresh.skipped)}`));
     return "updated";
   } catch (err) {
     if (String(err) === "NOT_FOREVER") {
@@ -1011,7 +1011,7 @@ async function onCurseInstallClick(e) {
   btn.innerHTML = '<span class="spinner"></span> Installing';
   try {
     const p = await invoke("install_curse", { id, allowNonForever: false });
-    toast(svfixReminder(`Installed ${p.name} ${p.installed_version || ""}`));
+    toast(svfixReminder(`Installed ${p.name} ${p.installed_version || ""}${leftOut(p.skipped)}`));
     row.installed = true;
     renderCurseRows();
     await rescan(true, [p]);
@@ -1120,7 +1120,7 @@ async function installCatalog(entry, allowNonForever, source = null) {
   btnState(entry.id, true);
   try {
     const p = await invoke("install_catalog", { id: entry.id, allowNonForever, source });
-    toast(svfixReminder(`Installed ${p.name} ${p.installed_version || ""}`));
+    toast(svfixReminder(`Installed ${p.name} ${p.installed_version || ""}${leftOut(p.skipped)}`));
     entry.installed = true;
     for (const b of bundles) for (const a of b.addons) if (a.id === entry.id) a.installed = true;
     renderBundles();
@@ -1153,7 +1153,7 @@ async function installGithub(allowNonForever = false) {
   btn.innerHTML = '<span class="spinner"></span> Installing';
   try {
     const p = await invoke("install_github", { repo, allowNonForever });
-    toast(svfixReminder(`Installed ${p.name} ${p.installed_version || ""}`));
+    toast(svfixReminder(`Installed ${p.name} ${p.installed_version || ""}${leftOut(p.skipped)}`));
     $("browse-filter").value = "";
     await rescan(true, [p]);
     loadCatalog(false);
@@ -1478,8 +1478,12 @@ async function importZips(paths) {
       })
       .join("");
     const warning = wrongEditionWarning(previews);
+    const scripts = previews.flatMap((p) => (p.plan && p.plan.skipped) || []);
+    const skippedNote = scripts.length
+      ? `<p class="muted">Left out: ${scripts.map(esc).join(", ")}. ${scripts.length === 1 ? "It's a script" : "They're scripts"} WoW never loads, so AddonForge doesn't install ${scripts.length === 1 ? "it" : "them"}.</p>`
+      : "";
     const label = warning ? "Install anyway" : many ? `Install ${previews.length} ZIPs` : "Install ZIP";
-    const ok = await confirmModal(`${warning}<p>Install ${many ? `these ${previews.length} downloaded ZIPs` : "this downloaded ZIP"} into your selected WoW installation?</p>${list}<p class="muted">Close WoW first. Saved settings in WTF and your downloaded ${many ? "ZIPs are" : "ZIP is"} kept.</p>`, label);
+    const ok = await confirmModal(`${warning}<p>Install ${many ? `these ${previews.length} downloaded ZIPs` : "this downloaded ZIP"} into your selected WoW installation?</p>${list}${skippedNote}<p class="muted">Close WoW first. Saved settings in WTF and your downloaded ${many ? "ZIPs are" : "ZIP is"} kept.</p>`, label);
     if (!ok) return;
     const failed = [];
     for (const { path, install, plan } of previews) {
@@ -1501,6 +1505,15 @@ function wrongEditionWarning(previews) {
   const game = wrong[0].game || "this game";
   const rows = wrong.map((w) => `<li><b>${esc(w.folder)}</b>: made for ${esc((w.made_for || []).join(", ") || "another game")}</li>`).join("");
   return `<div class="zip-warning" role="alert"><p><b>${wrong.length === 1 ? "This isn't" : "These aren't"} for ${esc(game)}.</b> WoW will list ${wrong.length === 1 ? "it" : "them"} as Incompatible and won't load ${wrong.length === 1 ? "it" : "them"}.</p><ul>${rows}</ul><p>Get the Forever edition instead. On CurseForge it's the file marked Forever in the Files list, not the main Download button.</p></div>`;
+}
+// Helper scripts the safety check left out of an install (Skillet ships a .py).
+// WoW never loads them; saying so stops anyone thinking a file went missing.
+function leftOut(skipped) {
+  if (!skipped || !skipped.length) return "";
+  const name = String(skipped[0]).split("/").pop();
+  return skipped.length === 1
+    ? `. Left out ${name}: it's a script WoW never loads`
+    : `. Left out ${skipped.length} scripts WoW never loads`;
 }
 function fileName(path) {
   return String(path).split(/[\\/]/).pop();
