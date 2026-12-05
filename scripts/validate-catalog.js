@@ -36,7 +36,7 @@ function allowedImageHost(value) {
     return false;
   }
 }
-const knownKeys = new Set(["id", "name", "desc", "category", "github", "wago", "wowi", "tukui", "curse", "asset_hint", "folders", "group_required_dependencies", "curse_locked", "url", "forever", "icon", "notice", "added", "github_moved_from"]);
+const knownKeys = new Set(["id", "name", "desc", "category", "github", "wago", "wowi", "tukui", "curse", "asset_hint", "folders", "group_required_dependencies", "curse_locked", "url", "forever", "icon", "notice", "added", "github_moved_from", "github_gone"]);
 
 for (const [i, a] of (cat.addons || []).entries()) {
   const where = `addons[${i}]${a && a.id ? ` (${a.id})` : ""}`;
@@ -56,6 +56,10 @@ for (const [i, a] of (cat.addons || []).entries()) {
     if (!Array.isArray(a.github_moved_from) || !a.github_moved_from.every((r) => typeof r === "string" && repoRe.test(r))) problems.push(`${where}: "github_moved_from" must be a list of owner/repo`);
     else if (!a.github) problems.push(`${where}: "github_moved_from" needs a current "github"`);
     else if (a.github_moved_from.some((r) => r.toLowerCase() === a.github.toLowerCase())) problems.push(`${where}: "github_moved_from" must not include the current repo`);
+  }
+  if (a.github_gone !== undefined) {
+    if (!Array.isArray(a.github_gone) || !a.github_gone.length || !a.github_gone.every((r) => typeof r === "string" && repoRe.test(r))) problems.push(`${where}: "github_gone" must be a list of owner/repo`);
+    else if (a.github && a.github_gone.some((r) => r.toLowerCase() === a.github.toLowerCase())) problems.push(`${where}: "github_gone" must not include the current repo`);
   }
   if (a.wago !== undefined && (typeof a.wago !== "string" || !/^[A-Za-z0-9]{6,12}$/.test(a.wago))) problems.push(`${where}: "wago" must be the Wago project id`);
   if (a.wowi !== undefined && !Number.isInteger(a.wowi)) problems.push(`${where}: "wowi" must be an integer id`);

@@ -763,6 +763,9 @@
       "category": "Minimap",
       "curse": 446096,
       "curse_locked": true,
+      "github_gone": [
+        "syndenbock/MinimapButtonButton"
+      ],
       "folders": [
         "MinimapButtonButton"
       ],

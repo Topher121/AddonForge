@@ -73,6 +73,12 @@ pub struct CatalogEntry {
     /// updates to people who installed before the move.
     #[serde(default)]
     pub github_moved_from: Vec<String>,
+    /// `owner/repo` names that no longer exist (the author deleted the repo).
+    /// A saved install from one of these stops asking GitHub and falls back to
+    /// the entry's other sources, so its row stops erroring and nobody who
+    /// re-registers the name can ship updates to it.
+    #[serde(default)]
+    pub github_gone: Vec<String>,
 }
 
 /// A hand-picked set of addons shown as "Starter picks" in Browse.

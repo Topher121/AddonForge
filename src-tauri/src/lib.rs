@@ -116,14 +116,17 @@ fn pick_source(
         if let Some(s) = Source::from_parts(&m.source, &m.source_id) {
             // The author moved the repo: follow the catalogue's current name, so
             // whoever registers the old name cannot ship updates to this install.
+            let mut retired = false;
             if let (Source::Github(saved), Some(e)) = (&s, entry) {
                 if let Some(current) = &e.github {
                     if e.github_moved_from.iter().any(|old| old.eq_ignore_ascii_case(saved)) {
                         return Some(Source::Github(current.clone()));
                     }
                 }
+                // The repo was deleted: use whatever else the entry offers.
+                retired = e.github_gone.iter().any(|gone| gone.eq_ignore_ascii_case(saved));
             }
-            if !matches!(s, Source::Wago(_)) {
+            if !retired && !matches!(s, Source::Wago(_)) {
                 return Some(s);
             }
         }
@@ -3492,6 +3495,28 @@ mod moved_repo_tests {
         // The old name matches whatever its case.
         let src = pick_source(Some(&e), &AddonFolder::default(), Some(&saved("WowAddonMaker/easyfind")));
         assert!(matches!(src, Some(Source::Github(r)) if r == "fallenguards/EasyFind"));
+    }
+
+    #[test]
+    fn a_saved_install_on_a_deleted_repo_stops_asking_github() {
+        // MinimapButtonButton: the repo is gone and CurseForge opts out.
+        let gone = CatalogEntry {
+            id: "minimap-button-button".into(),
+            name: "MinimapButtonButton".into(),
+            curse: Some(446096),
+            curse_locked: true,
+            github_gone: vec!["syndenbock/MinimapButtonButton".into()],
+            ..Default::default()
+        };
+        let src = pick_source(Some(&gone), &AddonFolder::default(), Some(&saved("Syndenbock/minimapbuttonbutton")));
+        assert!(!matches!(src, Some(Source::Github(_))), "{src:?}");
+        // With another source in the entry, that one is used.
+        let wowi = CatalogEntry { wowi: Some(12345), ..gone.clone() };
+        let src = pick_source(Some(&wowi), &AddonFolder::default(), Some(&saved("syndenbock/MinimapButtonButton")));
+        assert!(matches!(src, Some(Source::Wowi(12345))), "{src:?}");
+        // A different repo the user chose is untouched.
+        let src = pick_source(Some(&gone), &AddonFolder::default(), Some(&saved("someone/MinimapButtonButton")));
+        assert!(matches!(src, Some(Source::Github(r)) if r == "someone/MinimapButtonButton"));
     }
 
     #[test]
