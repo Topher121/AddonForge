@@ -330,6 +330,8 @@ ${urls.map((u) => `  <url><loc>${SITE_URL}${u}</loc></url>`).join("\n")}
   write("sitemap.xml", sitemap());
   write("robots.txt", `User-agent: *\nAllow: /\nSitemap: ${SITE_URL}sitemap.xml\n`);
   write(".nojekyll", "");
+  // Google Search Console ownership check (added 2026-12-06). Keep it: removing it unverifies the site.
+  write("googlec1cea7a3c5afd19d.html", "google-site-verification: googlec1cea7a3c5afd19d.html");
   for (const f of ["style.css", "site.js"]) fs.copyFileSync(path.join(ROOT, "site", f), path.join(OUT, f));
   fs.copyFileSync(path.join(ROOT, "ui", "icon.svg"), path.join(OUT, "icon.svg"));
   fs.copyFileSync(path.join(ROOT, "docs", "screenshot.png"), path.join(OUT, "preview.png"));
