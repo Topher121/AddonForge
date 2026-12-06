@@ -83,7 +83,7 @@ async function latestRelease() {
 
 const CSP = "default-src 'none'; style-src 'self'; script-src 'self'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'none'";
 
-function page({ title, desc, body, depth = 0, active = "", script = false }) {
+function page({ title, desc, body, depth = 0, active = "", script = false, url = "", ld = null }) {
   const up = "../".repeat(depth);
   const nav = [
     ["", "AddonForge"],
@@ -100,7 +100,18 @@ function page({ title, desc, body, depth = 0, active = "", script = false }) {
 <meta name="referrer" content="no-referrer">
 <title>${esc(title)}</title>
 <meta name="description" content="${esc(desc)}">
-<link rel="icon" href="${up}icon.svg" type="image/svg+xml">
+<link rel="canonical" href="${SITE_URL}${url}">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="AddonForge">
+<meta property="og:title" content="${esc(title)}">
+<meta property="og:description" content="${esc(desc)}">
+<meta property="og:url" content="${SITE_URL}${url}">
+<meta property="og:image" content="${SITE_URL}preview.png">
+<meta property="og:image:width" content="996">
+<meta property="og:image:height" content="699">
+<meta property="og:image:alt" content="AddonForge's Find addons screen, listing WoW: Forever addons with their sources">
+<meta name="twitter:card" content="summary_large_image">
+${ld ? `<script type="application/ld+json">${JSON.stringify(ld).replace(/</g, "\\u003c")}</script>\n` : ""}<link rel="icon" href="${up}icon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="${up}style.css">
 </head>
 <body>
@@ -176,6 +187,21 @@ function home(rel) {
     title: "AddonForge: addon manager for WoW: Forever",
     desc: "Free, open-source addon manager for WoW: Forever. Updates your addons from GitHub, CurseForge, WoWInterface and TukUI. No account, no ads, no tracking.",
     body,
+    ld: {
+      "@context": "https://schema.org",
+      "@type": "SoftwareApplication",
+      name: "AddonForge",
+      description: "Free, open-source addon manager for WoW: Forever.",
+      url: SITE_URL,
+      applicationCategory: "UtilitiesApplication",
+      operatingSystem: "Windows 10, Windows 11",
+      offers: { "@type": "Offer", price: "0", priceCurrency: "GBP" },
+      softwareVersion: rel ? rel.tag : undefined,
+      downloadUrl: rel && rel.setup ? rel.setup.browser_download_url : `${REPO_URL}/releases/latest`,
+      screenshot: `${SITE_URL}preview.png`,
+      license: "https://opensource.org/licenses/MIT",
+      author: { "@type": "Organization", name: "Pocket Forge Studios" },
+    },
   });
 }
 
@@ -210,7 +236,7 @@ ${rows}
 </tbody>
 </table>
 <p class="meta">Download counts are from GitHub and WoWInterface only, updated daily.</p>`;
-  return page({ title: "Addons for WoW: Forever · AddonForge", desc: `${cat.addons.length} WoW: Forever addons and where their authors publish them.`, body, active: "addons.html", script: true });
+  return page({ title: "Addons for WoW: Forever · AddonForge", desc: `${cat.addons.length} WoW: Forever addons and where their authors publish them.`, body, active: "addons.html", script: true, url: "addons.html" });
 }
 
 function addonPage(e) {
@@ -238,7 +264,7 @@ ${e.notice ? `<p class="notice">${esc(e.notice)}</p>` : ""}
 ${how}
 ${src.length ? `<p class="links">${src.map((x) => `<a class="btn" href="${esc(x.url)}">${esc(x.label)}</a>`).join(" ")}</p>` : ""}
 <p class="meta">AddonForge only links here. The files come from the author's own page.</p>`;
-  return page({ title: `${e.name} · WoW: Forever addon · AddonForge`, desc: `${e.name}: ${e.desc || ""}`, body, depth: 1, active: "addons.html" });
+  return page({ title: `${e.name} for WoW: Forever · AddonForge`, desc: `${e.name} for WoW: Forever. ${e.desc || ""} Install and update it with AddonForge, free.`, body, depth: 1, active: "addons.html", url: `addons/${e.id}.html` });
 }
 
 function packsPage() {
@@ -256,7 +282,7 @@ ${(b.addons || []).map((id) => byId.get(id)).filter(Boolean).map((e) => `    <li
 <h1>Starter packs</h1>
 <p>New to addons? These are groups that work well together. In AddonForge, open <b>Starter packs</b> and choose Install all, or pick them one by one.</p>
 ${blocks}`;
-  return page({ title: "Starter packs · AddonForge", desc: "Groups of WoW: Forever addons that work well together.", body, active: "packs.html" });
+  return page({ title: "Starter packs · AddonForge", desc: "Groups of WoW: Forever addons that work well together.", body, active: "packs.html", url: "packs.html" });
 }
 
 function helpPage() {
@@ -266,7 +292,7 @@ function helpPage() {
     ["I used the CurseForge app before. Do I reinstall everything?", "No. Point AddonForge at the same game folder and run Check for updates. It recognises CurseForge installs by their fingerprints."],
     ["Why does an addon say “link only”?", "Its author only allows downloads through CurseForge's own app. AddonForge respects that and links to the page."],
     ["How does AddonForge update itself?", "It checks GitHub for a newer release when it starts and asks before installing it. Updates are signed, and an update that fails the signature check is refused."],
-    ["Is it signed?", "The update files are signed with the project's key. The program itself isn't code-signed by a certificate authority yet, so Windows may treat it as an unknown app. The source is public, and every release is built from it."],
+    ["Is it signed?", "Yes. The program and its installer are code-signed by Pocket Forge Studios Ltd, and the update files are also signed with the project's own key. Windows SmartScreen can still warn while the app is new. The source is public, and every release is built from it."],
     ["How do I uninstall it?", "Windows Settings, Apps, AddonForge, Uninstall. Your addons stay where they are. The portable exe can simply be deleted."],
     ["Does it work on a Mac?", "There are no Mac downloads, but it builds from source on macOS. See the README."],
     ["Something's wrong", `Use Report a problem in the app, or open an <a href="${REPO_URL}/issues">issue</a>. The <a href="${DISCORD}">Discord</a> is quickest for questions.`],
@@ -274,7 +300,7 @@ function helpPage() {
   const body = `
 <h1>Help</h1>
 ${qa.map(([q, a]) => `<section class="qa"><h2>${q}</h2><p>${a}</p></section>`).join("\n")}`;
-  return page({ title: "Help · AddonForge", desc: "Common questions about AddonForge.", body, active: "help.html" });
+  return page({ title: "Help · AddonForge", desc: "Common questions about AddonForge.", body, active: "help.html", url: "help.html" });
 }
 
 function sitemap() {
@@ -306,5 +332,6 @@ ${urls.map((u) => `  <url><loc>${SITE_URL}${u}</loc></url>`).join("\n")}
   write(".nojekyll", "");
   for (const f of ["style.css", "site.js"]) fs.copyFileSync(path.join(ROOT, "site", f), path.join(OUT, f));
   fs.copyFileSync(path.join(ROOT, "ui", "icon.svg"), path.join(OUT, "icon.svg"));
+  fs.copyFileSync(path.join(ROOT, "docs", "screenshot.png"), path.join(OUT, "preview.png"));
   console.log(`site: ${cat.addons.length} addon pages, release ${rel ? rel.tag : "(none)"} -> ${OUT}`);
 })().catch((err) => { console.error(err); process.exit(1); });
