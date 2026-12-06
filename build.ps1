@@ -11,7 +11,7 @@
 # Output: build\AddonForge-v<ver>-b<build>.exe (old builds archived, keep 5)
 # Distribution: GitHub Releases only (a Windows tool, not a web app).
 # Users get new builds through the app's own self-update banner (reads latest.json from the latest release).
-param([string]$SetVersion = "", [string]$Note = "", [switch]$SkipTests, [switch]$DeliverOnly, [switch]$Release, [string]$ConfirmTag = "", [switch]$Unsigned, [switch]$KeepVersion)
+param([string]$SetVersion = "", [string]$Note = "", [switch]$SkipTests, [switch]$DeliverOnly, [switch]$Release, [string]$ConfirmTag = "", [switch]$Unsigned, [switch]$KeepVersion, [switch]$NoWinget)
 if ($Unsigned -and $Release) { throw "-Release needs a signed build; drop -Unsigned." }
 $ErrorActionPreference = "Stop"
 $root  = $PSScriptRoot
@@ -264,5 +264,11 @@ if ($Release) {
         # Refresh the website from main (a tag-triggered run cannot deploy to Pages).
         gh workflow run site.yml --ref main
         if ($LASTEXITCODE -ne 0) { Write-Host "could not start the Website workflow; run it from the Actions tab" -ForegroundColor Yellow }
+        # winget listing for the same signed installer. Never blocks a release.
+        if (-not $NoWinget -and $setupName -and (Test-Path $setupPath)) {
+            node (Join-Path $root "scripts\winget-pr.mjs") $version $tag $setupPath
+            if ($LASTEXITCODE -ne 0) { Write-Host "winget PR step failed; rerun: node scripts\winget-pr.mjs $version $tag `"$setupPath`"" -ForegroundColor Yellow }
+            else { Write-Host "commit the new packaging\winget folder" -ForegroundColor Cyan }
+        }
     } finally { Pop-Location }
 }
