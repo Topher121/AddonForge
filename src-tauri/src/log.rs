@@ -5,11 +5,13 @@
 //! reports arrive with something useful in them.
 
 use std::fs::{self, File, OpenOptions};
+#[cfg(not(test))]
 use std::io::Write;
 use std::path::PathBuf;
 use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+#[cfg_attr(test, allow(dead_code))]
 static FILE: Mutex<Option<File>> = Mutex::new(None);
 const MAX_BYTES: u64 = 1024 * 1024;
 
@@ -17,6 +19,7 @@ pub fn path() -> PathBuf {
     crate::state::AppState::dir().join("addonforge.log")
 }
 
+#[cfg_attr(test, allow(dead_code))]
 fn open() -> Option<File> {
     let p = path();
     fs::create_dir_all(p.parent()?).ok()?;
@@ -48,6 +51,10 @@ fn stamp() -> String {
 
 pub fn write(level: &str, msg: &str) {
     let line = format!("{} [{level}] {msg}\n", stamp());
+    // Unit tests fake failures on purpose (a self-update rollback that fails, a
+    // locked folder). They must never land in the user's real log, where they
+    // read as real errors and go out in "Report a problem" diagnostics.
+    #[cfg(not(test))]
     if let Ok(mut guard) = FILE.lock() {
         if guard.is_none() {
             *guard = open();
@@ -56,7 +63,7 @@ pub fn write(level: &str, msg: &str) {
             let _ = f.write_all(line.as_bytes());
         }
     }
-    #[cfg(debug_assertions)]
+    #[cfg(any(test, debug_assertions))]
     eprint!("{line}");
 }
 

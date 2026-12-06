@@ -1,7 +1,8 @@
 # AddonForge build + deliver (the owner's studio convention, cloned from MechaBud's build-apk.ps1)
 #
-#   .\build.ps1                       # bump build number, test, release build, write build\latest.json
-#   .\build.ps1 -SetVersion 0.2.0     # also change the semver (tauri.conf.json, Cargo.toml, package.json)
+#   .\build.ps1                       # bump build number AND patch version (0.4.1 -> 0.4.2), test, build, write build\latest.json
+#   .\build.ps1 -SetVersion 0.5.0     # set the semver instead (tauri.conf.json, Cargo.toml, package.json)
+#   .\build.ps1 -KeepVersion          # bump only the build number (local test builds)
 #   .\build.ps1 -Note "what changed"  # release note for latest.json + the GitHub release (omitted = keep previous)
 #   .\build.ps1 -SkipTests
 #   .\build.ps1 -Release              # also publish the GitHub release (tag v<ver>-b<n>) with the exe + latest.json
@@ -10,7 +11,7 @@
 # Output: build\AddonForge-v<ver>-b<build>.exe (old builds archived, keep 5)
 # Distribution: GitHub Releases only (a Windows tool, not a web app).
 # Users get new builds through the app's own self-update banner (reads latest.json from the latest release).
-param([string]$SetVersion = "", [string]$Note = "", [switch]$SkipTests, [switch]$DeliverOnly, [switch]$Release, [string]$ConfirmTag = "", [switch]$Unsigned)
+param([string]$SetVersion = "", [string]$Note = "", [switch]$SkipTests, [switch]$DeliverOnly, [switch]$Release, [string]$ConfirmTag = "", [switch]$Unsigned, [switch]$KeepVersion)
 if ($Unsigned -and $Release) { throw "-Release needs a signed build; drop -Unsigned." }
 $ErrorActionPreference = "Stop"
 $root  = $PSScriptRoot
@@ -52,6 +53,12 @@ function Sign-File($file) {
 # ---- version + build number ---------------------------------------------
 $confPath = Join-Path $tauri "tauri.conf.json"
 $conf = Get-Content $confPath -Raw | ConvertFrom-Json
+if (-not $SetVersion -and -not $DeliverOnly -and -not $KeepVersion) {
+    # Every build gets its own version (0.4.0 -> 0.4.1): winget and Windows'
+    # Apps list tell releases apart by version, not by our build number.
+    if ($conf.version -notmatch '^(\d+)\.(\d+)\.(\d+)$') { throw "version must be x.y.z (got '$($conf.version)')" }
+    $SetVersion = "$($Matches[1]).$($Matches[2]).$([int]$Matches[3] + 1)"
+}
 $version = if ($SetVersion) { $SetVersion } else { $conf.version }
 if ($version -notmatch '^\d+\.\d+\.\d+$') { throw "version must be x.y.z (got '$version')" }
 

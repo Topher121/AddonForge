@@ -15,8 +15,24 @@ let activeFilter = "all";
 let installedSort = { by: "status", descending: false };
 let bundles = [];
 const icons = new Map(); // "p:<package key>" / "c:<catalogue id>" -> data URL, or null when there is none
-const needsAttention = (p) => p.status === "error" || p.status === "no-key" || p.status === "no-source" || p.status === "curse-update" || p.missing_deps.length > 0 || !p.supports_forever;
+const needsAttention = (p) => p.status === "error" || p.status === "no-key" || p.status === "no-source" || p.status === "curse-update" || p.missing_deps.length > 0 || !p.supports_forever || !!p.wrong_edition;
 const failedUpdate = (p) => p.status === "error" && p.updateFailed;
+const plural = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
+// What an update check found, in words. Link-only and no-source addons are not
+// failures: they were never something AddonForge could update.
+function checkSummary(list) {
+  const live = list.filter((p) => !p.ignored);
+  const updates = live.filter((p) => p.status === "update" && !p.pinned).length;
+  const curse = live.filter((p) => p.status === "curse-update").length;
+  const failed = live.filter((p) => p.status === "error").length;
+  const parts = [];
+  if (updates) parts.push(`${plural(updates, "update")} available`);
+  if (curse) parts.push(`${plural(curse, "update")} on CurseForge`);
+  if (!parts.length) parts.push("Everything AddonForge can update is up to date");
+  let text = parts.join(", ") + ".";
+  if (failed) text += ` ${plural(failed, "addon")} couldn't be checked, see Needs attention.`;
+  return text;
+}
 // Patch-day check: the addon's newest Forever "## Interface:" is older than the game client's.
 const behindPatch = (p) => !p.ignored && !!(settings?.client_interface && p.forever_interface && p.forever_interface < settings.client_interface);
 const patchLabel = (n) => `${Math.floor(n / 10000)}.${Math.floor(n / 100) % 100}.${n % 100}`;
@@ -269,7 +285,8 @@ function renderInstalled() {
           const btnLabel = retry ? "Retry" : p.status === "update" ? "Update" : p.managed ? "Reinstall" : "Install";
           const noteCls = p.status === "error" ? "note err" : p.status === "curse-update" ? "note warn" : "note";
           const notice = p.notice ? `<div class="note warn">${esc(p.notice)}</div>` : "";
-          const patch = behindPatch(p) ? `<div class="note warn">Not updated for ${patchLabel(settings.client_interface)} yet (made for ${patchLabel(p.forever_interface)})</div>` : "";
+          const edition = p.wrong_edition ? `<div class="note warn">These files are for ${esc(p.wrong_edition)}, so the game won't load them. Remove it and install the version for your game.</div>` : "";
+          const patch = behindPatch(p) ?`<div class="note warn">Not updated for ${patchLabel(settings.client_interface)} yet (made for ${patchLabel(p.forever_interface)})</div>` : "";
           const deps = p.missing_deps.length
             ? `<div class="note warn">Needs: ${p.missing_deps
                 .map((d) => (d.catalog_id ? `<b>${esc(d.name || d.folder)}</b> <button class="mini" data-act="dep" data-id="${esc(d.catalog_id)}">install</button>` : `<b>${esc(d.folder)}</b> <i>(not in catalogue)</i>`))
@@ -292,6 +309,7 @@ function renderInstalled() {
         </div>
         ${p.note ? `<div class="${noteCls}">${esc(p.note)}</div>` : ""}
         ${notice}
+        ${edition}
         ${patch}
         ${deps}
       </div>`;
@@ -519,8 +537,7 @@ async function checkUpdates() {
     $("last-checked").textContent = `Checked at ${new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`;
     renderInstalled();
     const n = packages.filter((p) => p.status === "update" && !p.ignored && !p.pinned).length;
-    const unchecked = packages.filter((p) => !p.ignored && p.status !== "ok" && p.status !== "update").length;
-    toast(n ? `${n} update${n === 1 ? "" : "s"} available` : unchecked ? `Check complete. ${unchecked} addon${unchecked === 1 ? " could" : "s could"} not be verified.` : "All checked addons are up to date");
+    toast(checkSummary(packages));
   } catch (err) {
     toast(String(err), true);
   } finally {

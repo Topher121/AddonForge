@@ -58,6 +58,17 @@ assert.doesNotMatch(element('installed-list').innerHTML, /c-ver|Installed versio
 run(`packages[0].notice = 'Beta workaround <b>'; renderInstalled();`);
 assert.match(element('installed-list').innerHTML, /note warn">Beta workaround &lt;b&gt;/);
 run(`delete packages[0].notice; renderInstalled();`);
+// An installed addon whose files are for another edition says so on its row.
+run(`packages[0].wrong_edition = 'Retail 12.0.7'; renderInstalled();`);
+assert.match(element('installed-list').innerHTML, /These files are for Retail 12\.0\.7, so the game won't load them/);
+assert.equal(run(`needsAttention(packages[0])`), true);
+run(`delete packages[0].wrong_edition; renderInstalled();`);
+// The check toast never calls link-only addons a failure.
+const summary = (rows) => run(`checkSummary(${JSON.stringify(rows)})`);
+assert.equal(summary([{ status: 'ok' }, { status: 'curse-only' }, { status: 'no-source' }]), 'Everything AddonForge can update is up to date.');
+assert.equal(summary([{ status: 'update' }, { status: 'update' }, { status: 'curse-update' }]), '2 updates available, 1 update on CurseForge.');
+assert.equal(summary([{ status: 'ok' }, { status: 'error' }, { status: 'update', pinned: true }]), "Everything AddonForge can update is up to date. 1 addon couldn't be checked, see Needs attention.");
+assert.equal(summary([{ status: 'error', ignored: true }, { status: 'update' }]), '1 update available.');
 assert.doesNotMatch(element('installed-list').innerHTML, /Gamma/);
 assert.equal(run(`activeFilter = 'updates'; visiblePackages().length`), 2);
 assert.equal(run(`activeFilter = 'attention'; visiblePackages()[0].key`), 'b');

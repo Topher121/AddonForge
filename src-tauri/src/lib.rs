@@ -98,6 +98,40 @@ pub struct Package {
     /// Helper scripts the last install left out (only set on install results).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub skipped: Vec<String>,
+    /// Set when the addon's files are plainly for another edition of the game
+    /// ("Retail 12.0.7"), e.g. a Retail Leatrix in a Forever folder.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub wrong_edition: Option<String>,
+}
+
+/// Flag installed addons whose TOCs only name another edition of the game. On
+/// Forever, Classic Era numbers are NOT flagged: the game offers to load those as
+/// out of date, and many still work. Only Retail and the other Classic editions
+/// (a different game entirely) are, because they install fine and then fail.
+fn mark_wrong_edition(pkgs: &mut [Package], folders: &[AddonFolder], flavor: &str, client: Option<u32>) {
+    let by_name: HashMap<String, &AddonFolder> = folders.iter().map(|f| (f.folder.to_ascii_lowercase(), f)).collect();
+    for p in pkgs.iter_mut() {
+        let fs: Vec<&AddonFolder> = p.folders.iter().filter_map(|n| by_name.get(&n.to_ascii_lowercase()).copied()).collect();
+        let verdicts: Vec<Option<bool>> = fs.iter().map(|f| wow::fits_game(f, flavor, client)).collect();
+        if verdicts.contains(&Some(true)) || !verdicts.contains(&Some(false)) {
+            continue;
+        }
+        let nums: Vec<u32> = fs.iter().flat_map(|f| f.interfaces.iter().copied()).collect();
+        if flavor == "forever" && nums.iter().any(|n| (10000..20000).contains(n)) {
+            continue;
+        }
+        let mut labels: Vec<String> = Vec::new();
+        for n in nums {
+            let label = format!("{} {}", wow::edition_name(n), wow::interface_version(n));
+            if !labels.contains(&label) {
+                labels.push(label);
+            }
+        }
+        labels.truncate(3);
+        if !labels.is_empty() {
+            p.wrong_edition = Some(labels.join(", "));
+        }
+    }
 }
 
 fn addons_dir(install: &str) -> PathBuf {
@@ -488,6 +522,7 @@ fn build_packages(st: &AppState, cat: &Catalog, folders: &[AddonFolder]) -> Vec<
             status,
             note,
             skipped: Vec::new(),
+            wrong_edition: None,
         });
     }
     out.sort_by(|a, b| a.name.to_ascii_lowercase().cmp(&b.name.to_ascii_lowercase()));
@@ -1120,13 +1155,18 @@ async fn current_install(app: &App) -> Result<String, String> {
 async fn scan_packages(app: &App) -> Result<Vec<Package>, String> {
     let install = current_install(app).await?;
     let cat = catalog_cached(app).await;
-    let folders = tokio::task::spawn_blocking(move || wow::scan_addons(Path::new(&install)))
-        .await
-        .map_err(err)?;
+    let (folders, flavor, client) = tokio::task::spawn_blocking(move || {
+        let root = Path::new(&install);
+        let flavor = wow::describe_install(root).map(|i| i.flavor).unwrap_or_default();
+        (wow::scan_addons(root), flavor, wow::client_interface(root).map(|c| c.1))
+    })
+    .await
+    .map_err(err)?;
     let mut folders = folders;
     apply_fingerprint_matches(&mut folders);
     let st = app.state.lock().await.clone();
     let mut pkgs = build_packages(&st, &cat, &folders);
+    mark_wrong_edition(&mut pkgs, &folders, &flavor, client);
     for p in &mut pkgs {
         if let Some(Source::Curse(id)) = p.source {
             p.installed_curse_file = p.folders.iter()
@@ -2818,6 +2858,36 @@ mod tests {
             forever_interface: true,
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn installed_retail_addons_are_flagged_on_forever_but_classic_era_ones_are_not() {
+        let with = |name: &str, nums: &[u32]| AddonFolder {
+            interfaces: nums.to_vec(),
+            forever_interface: nums.iter().any(|n| wow::FOREVER_INTERFACE_RANGE.contains(n)),
+            ..folder(name, &[], None)
+        };
+        let folders = vec![
+            with("Leatrix_Plus", &[120007]),
+            with("OldClassic", &[11507]),
+            with("Questie", &[16001, 11507]),
+            with("NoNumbers", &[]),
+            with("MopThing", &[50500, 120007]),
+        ];
+        let mut pkgs = build_packages(&AppState::default(), &Catalog::default(), &folders);
+        mark_wrong_edition(&mut pkgs, &folders, "forever", Some(16001));
+        let flag = |n: &str| pkgs.iter().find(|p| p.name == n).unwrap().wrong_edition.clone();
+        assert_eq!(flag("Leatrix_Plus").as_deref(), Some("Retail 12.0.7"));
+        assert_eq!(flag("MopThing").as_deref(), Some("Mists Classic 5.5.0, Retail 12.0.7"));
+        assert_eq!(flag("OldClassic"), None, "Classic Era addons load as out of date on Forever");
+        assert_eq!(flag("Questie"), None);
+        assert_eq!(flag("NoNumbers"), None, "can't tell, so no flag");
+
+        // Another game: compared by the client's own number.
+        let mut pkgs = build_packages(&AppState::default(), &Catalog::default(), &folders);
+        mark_wrong_edition(&mut pkgs, &folders, "retail", Some(120007));
+        assert_eq!(pkgs.iter().find(|p| p.name == "Leatrix_Plus").unwrap().wrong_edition, None);
+        assert!(pkgs.iter().find(|p| p.name == "OldClassic").unwrap().wrong_edition.is_some());
     }
 
     fn grouped_folder(name: &str, deps: &[&str], group: &str) -> AddonFolder {
