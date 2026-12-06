@@ -1,0 +1,27 @@
+name: Weekly catalogue check
+
+# Checks every GitHub / WoWInterface entry in catalog/forever.json for deleted,
+# moved or archived repos, missing releases and authors who stopped publishing
+# Forever builds. Problems go into ONE issue ("Weekly catalogue check"), which
+# is updated each week and closed after a clean run. Reads only; never commits.
+on:
+  schedule:
+    - cron: "23 6 * * 1"   # Mondays 06:23 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Check the catalogue
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: node scripts/check-catalog.js
