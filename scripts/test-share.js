@@ -9,7 +9,7 @@ const assert = require("assert");
 (async () => {
   const file = { addonforge: 1, flavor: "forever", exported: 1, addons: [
     { name: "Questie", key: "cat:questie", source: { kind: "github", id: "Questie/Questie" } },
-    { name: "Leatrix", key: "cat:leatrix-plus", source: null },
+    { name: "Leatrix", key: "cat:leatrix-plus", source: { kind: "curse", id: 5 } },
     { name: "<img src=x onerror=alert(1)>", key: "github:evil", source: { kind: "github", id: "javascript:alert(1)" } },
     { name: "Thing", key: "curse:123", source: { kind: "curse", id: 123 } },
   ]};

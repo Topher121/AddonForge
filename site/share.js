@@ -109,7 +109,9 @@
       return {
         name: entry ? entry.n : (a.name || "(no name)"),
         page: entry ? "addons/" + id + ".html" : null,
-        source: sourceLink(a.source),
+        // Never link a link-only addon's CurseForge project page: its big Download
+        // button is usually the Retail build. Its page on this site explains.
+        source: entry && !entry.i ? null : sourceLink(a.source),
         linkOnly: entry ? !entry.i : false,
       };
     }).sort(function (x, y) { return x.name.localeCompare(y.name); });
