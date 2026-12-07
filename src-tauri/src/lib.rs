@@ -295,16 +295,14 @@ fn build_packages(st: &AppState, cat: &Catalog, folders: &[AddonFolder]) -> Vec<
                 }
             }
         }
+        stem_parent(f, on_disk)
+    }
+    // A required dependency whose name stem matches (Details_Streamer -> Details).
+    fn stem_parent<'a>(f: &AddonFolder, on_disk: &HashMap<String, &'a AddonFolder>) -> Option<&'a AddonFolder> {
         let stem = |s: &str| s.split(['_', '-']).next().unwrap_or(s).to_ascii_lowercase();
         let my_stem = stem(&f.folder);
-        for d in &f.dependencies {
-            if let Some(parent) = on_disk.get(&d.to_ascii_lowercase()) {
-                if parent.folder != f.folder && stem(&parent.folder) == my_stem {
-                    return Some(parent);
-                }
-            }
-        }
-        None
+        f.dependencies.iter().filter_map(|d| on_disk.get(&d.to_ascii_lowercase()).copied())
+            .find(|parent| parent.folder != f.folder && stem(&parent.folder) == my_stem)
     }
 
     let mut keyed: Vec<(String, Option<&CatalogEntry>, &AddonFolder)> = Vec::with_capacity(folders.len());
@@ -321,8 +319,16 @@ fn build_packages(st: &AppState, cat: &Catalog, folders: &[AddonFolder]) -> Vec<
         .iter()
         .map(|(k, e, f)| (f.folder.to_ascii_lowercase(), (k.clone(), *e)))
         .collect();
+    // A Wago id alone no longer owns a folder named after its parent: Wago is
+    // not a source, and authors tag plugins that ship inside the main zip
+    // (Details_Streamer) with their own Wago ids. Such a folder joins Details.
+    let wago_plugin = |key: &str, folder: &AddonFolder| {
+        key.starts_with("wago:")
+            && !managed_folder.contains_key(&folder.folder.to_ascii_lowercase())
+            && stem_parent(folder, &on_disk).is_some()
+    };
     for item in keyed.iter_mut() {
-        if has_package_owner(&item.0, item.2) {
+        if has_package_owner(&item.0, item.2) && !wago_plugin(&item.0, item.2) {
             continue;
         }
         let mut cur = item.2;
@@ -3395,6 +3401,26 @@ mod tests {
         assert_eq!(pkgs[0].folders, vec![
             "EllesmereUI", "EllesmereUIActionBars", "EllesmereUILocales", "EllesmereUIOptions",
         ]);
+    }
+
+    #[test]
+    fn plugins_with_their_own_wago_id_join_their_parent() {
+        let catalog: Catalog = serde_json::from_str(r#"{"addons":[
+            {"id":"details","name":"Details!","folders":["Details"],"curse":61284}
+        ]}"#).unwrap();
+        let mut details = folder("Details", &[], None);
+        details.curse = Some(61284);
+        let mut streamer = folder("Details_Streamer", &["Details"], None);
+        streamer.wago = Some("VBNB9MGx".into());
+        let mut other = folder("Plater", &["Details"], None);
+        other.wago = Some("plater-id".into());
+        let folders = vec![details, folder("Details_DataStorage", &["Details"], None), streamer, other];
+        let pkgs = build_packages(&AppState::default(), &catalog, &folders);
+        assert_eq!(pkgs.len(), 2);
+        let d = pkgs.iter().find(|p| p.key == "cat:details").unwrap();
+        assert_eq!(d.folders, vec!["Details", "Details_DataStorage", "Details_Streamer"]);
+        // A Wago-tagged addon that merely depends on Details stays its own row.
+        assert!(pkgs.iter().any(|p| p.key == "wago:plater-id" && p.folders == vec!["Plater"]));
     }
 
     #[test]
