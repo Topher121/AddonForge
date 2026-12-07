@@ -96,3 +96,4 @@ footer a { color: var(--muted); }
   .c-cat, .c-src { display: none; }
   .c-num { width: 64px; }
 }
+button.btn { font-family: inherit; line-height: inherit; cursor: pointer; }

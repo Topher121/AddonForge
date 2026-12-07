@@ -617,6 +617,122 @@ pub async fn file(client: &reqwest::Client, mod_id: u64, file_id: u64) -> anyhow
     Ok(f.data)
 }
 
+/// What the details window shows for a CurseForge addon: its summary and the
+/// changelog of its newest Forever file.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Changelog {
+    pub summary: String,
+    /// The file's changelog as HTML, as CurseForge returns it.
+    pub html: String,
+    pub version: String,
+}
+
+fn changelogs() -> &'static Mutex<HashMap<u64, (Instant, Changelog)>> {
+    static C: OnceLock<Mutex<HashMap<u64, (Instant, Changelog)>>> = OnceLock::new();
+    C.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// The newest Forever file's changelog. One request when the mod is already in
+/// the in-memory cache (it is after an update check or a search), two when it
+/// isn't. Kept in memory for the same few minutes as everything else from
+/// CurseForge and never written to disk. Works for opted-out authors too: it
+/// reads what they published, it never builds a download.
+pub async fn changelog(client: &reqwest::Client, id: u64, prerelease: bool) -> anyhow::Result<Option<Changelog>> {
+    if let Some(c) = changelogs().lock().ok().and_then(|m| m.get(&id).filter(|(t, _)| t.elapsed() < CACHE_TTL).map(|(_, c)| c.clone())) {
+        return Ok(Some(c));
+    }
+    let m = fetch(client, id).await?;
+    let Some(file_id) = forever_file_id(&m, prerelease) else {
+        return Ok(None);
+    };
+    let version = m
+        .latest_files
+        .iter()
+        .find(|f| f.id == file_id)
+        .map(|f| f.display_name.trim().to_string())
+        .filter(|n| !n.is_empty())
+        .or_else(|| latest_listing(&m, prerelease).map(|l| l.version))
+        .unwrap_or_default();
+    let resp = request(client, reqwest::Method::GET, format!("{BASE}/mods/{id}/files/{file_id}/changelog"))?
+        .send()
+        .await?;
+    if let Some(e) = api_error(resp.status().as_u16()) {
+        return Err(e);
+    }
+    let body: Data<Option<String>> = resp.error_for_status()?.json().await?;
+    let c = Changelog { summary: m.summary.trim().to_string(), html: body.data.unwrap_or_default(), version };
+    if let Ok(mut map) = changelogs().lock() {
+        map.insert(id, (Instant::now(), c.clone()));
+    }
+    Ok(Some(c))
+}
+
+/// CurseForge changelog HTML as plain lines: block ends become line breaks,
+/// list items become bullets, every other tag is dropped and the common
+/// entities decoded. The caller trims and caps it.
+pub fn changelog_text(html: &str) -> String {
+    let mut out = String::with_capacity(html.len());
+    let mut rest = html;
+    while let Some(start) = rest.find('<') {
+        out.push_str(&rest[..start]);
+        let Some(len) = rest[start..].find('>') else {
+            rest = "";
+            break;
+        };
+        let tag = rest[start + 1..start + len].trim().to_ascii_lowercase();
+        let name: String = tag.trim_start_matches('/').chars().take_while(|c| c.is_ascii_alphanumeric()).collect();
+        match name.as_str() {
+            "br" => out.push('\n'),
+            "li" if !tag.starts_with('/') => out.push_str("\n- "),
+            "p" | "div" | "ul" | "ol" | "li" | "tr" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "pre" | "blockquote" => out.push('\n'),
+            _ => {}
+        }
+        rest = &rest[start + len + 1..];
+    }
+    out.push_str(rest);
+    decode_entities(&out)
+}
+
+fn decode_entities(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut rest = s;
+    while let Some(amp) = rest.find('&') {
+        out.push_str(&rest[..amp]);
+        let after = &rest[amp + 1..];
+        let end = after.find(';').filter(|&e| e > 0 && e <= 10);
+        let decoded = end.and_then(|e| {
+            let ent = &after[..e];
+            let ch = match ent {
+                "amp" => Some('&'),
+                "lt" => Some('<'),
+                "gt" => Some('>'),
+                "quot" => Some('"'),
+                "apos" => Some('\''),
+                "nbsp" => Some(' '),
+                _ => ent
+                    .strip_prefix("#x")
+                    .or_else(|| ent.strip_prefix("#X"))
+                    .and_then(|h| u32::from_str_radix(h, 16).ok())
+                    .or_else(|| ent.strip_prefix('#').and_then(|d| d.parse().ok()))
+                    .and_then(char::from_u32),
+            };
+            ch.map(|c| (c, e))
+        });
+        match decoded {
+            Some((c, e)) => {
+                out.push(c);
+                rest = &after[e + 1..];
+            }
+            None => {
+                out.push('&');
+                rest = after;
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
 pub async fn resolve(client: &reqwest::Client, id: u64, prerelease: bool) -> anyhow::Result<Remote> {
     let m = fetch(client, id).await?;
     match pick_file(&m, prerelease) {
@@ -633,6 +749,21 @@ pub async fn resolve(client: &reqwest::Client, id: u64, prerelease: bool) -> any
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn changelog_html_becomes_plain_lines() {
+        let html = "<h3>v1.60.38</h3><ul><li>Fixed <b>bags</b> &amp; banks</li><li>Tooltip&nbsp;shows &lt;name&gt;</li></ul><p>Thanks&#33; &#x263A;</p>a<br>b <script>x</script>&bogus; & done";
+        let text = changelog_text(html);
+        assert!(text.contains("v1.60.38\n"));
+        assert!(text.contains("- Fixed bags & banks"));
+        assert!(text.contains("- Tooltip shows <name>"));
+        assert!(text.contains("Thanks! \u{263A}"));
+        assert!(text.contains("a\nb"));
+        assert!(text.contains("&bogus; & done"));
+        // An unclosed tag just ends the text instead of looping or panicking.
+        assert_eq!(changelog_text("ok <b"), "ok ");
+        assert_eq!(changelog_text("caf\u{e9} &#233;"), "caf\u{e9} \u{e9}");
+    }
 
     #[test]
     fn link_only_rows_open_the_exact_forever_file_never_the_main_file() {

@@ -36,7 +36,7 @@ On top of that there is a **catalogue**: [`catalog/forever.json`](catalog/foreve
 - Tells you when an addon is missing a required dependency, with a one-click install if the catalogue knows it.
 - Pin an addon to hold it at its current version. Ignore one to hide it.
 - Optional pre-release toggle for authors who only ship Forever builds as betas.
-- Export your addon list to a small file, or copy it as a **share code**: one line of text to paste into Discord. Whoever opens it sees the list and installs what's missing in one go. Names and sources only.
+- Export your addon list to a small file, or copy it as a **share link**: one line to paste into Discord. It opens a page listing the addons, even for people without AddonForge, and pasting it into AddonForge installs what's missing in one go. The list lives inside the link (after the #), so no server ever sees it. Names and sources only.
 - **Patch-day check**: when Blizzard patches Forever, it tells you which of your addons haven't been updated for the new patch yet.
 - Backs up your `WTF` folder (settings and saved variables) before updating addons, keeping the last five automatic backups. AddonForge only ever reads WTF.
 - Refuses any zip containing a program: a known executable type (exe, dll and the like), an app bundle, a symlink, or any file that starts like a Windows or macOS program, whatever its name. Scripts and shortcuts the game never loads (an author's `.py` or `.js` build helper, a `.bat`, a `.url`) are left out of the install and named in the message, so the addon still installs and nothing runnable reaches your AddOns folder. Addons are Lua, XML and media, and AddonForge never runs anything from a zip.

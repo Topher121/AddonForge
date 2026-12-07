@@ -29,4 +29,4 @@ jobs:
         working-directory: src-tauri
         run: cargo test
       - name: UI checks
-        run: node scripts/test-ui.js
+        run: node scripts/test-ui.js && node scripts/test-share.js

@@ -129,7 +129,7 @@ ${body}
   <p>AddonForge is open source (MIT) and made by Pocket Forge Studios. It is not affiliated with Blizzard Entertainment, CurseForge, Overwolf, Wago, WoWInterface or TukUI. World of Warcraft is a trademark of Blizzard Entertainment.</p>
   <p><a href="${REPO_URL}">Source</a> · <a href="${DISCORD}">Discord</a> · <a href="mailto:${EMAIL}">${EMAIL}</a> · <a href="${KOFI}">Support the dev</a></p>
 </footer>
-${script ? `<script src="${up}site.js" defer></script>\n` : ""}</body>
+${script ? `<script src="${up}${script === true ? "site.js" : script}" defer></script>\n` : ""}</body>
 </html>
 `;
 }
@@ -303,6 +303,46 @@ ${qa.map(([q, a]) => `<section class="qa"><h2>${q}</h2><p>${a}</p></section>`).j
   return page({ title: "Help · AddonForge", desc: "Common questions about AddonForge.", body, active: "help.html", url: "help.html" });
 }
 
+// A shared addon list: share.html#AF1:... The code stays after the #, so it is
+// never sent to GitHub Pages; site/share.js decodes it in the page. The
+// catalogue names ride along as a JSON data block (not a script, so the CSP
+// is unchanged) to give catalogue addons their real name and page link.
+function sharePage(rel) {
+  const data = {};
+  for (const e of cat.addons) if (slugOk(e.id)) data[e.id] = { n: e.name, i: installable(e) };
+  const get = rel && rel.setup ? esc(rel.setup.browser_download_url) : `${REPO_URL}/releases/latest`;
+  const body = `
+<h1>Shared addon list</h1>
+<div id="share">
+  <noscript><p>This page needs JavaScript to read the list. Nothing is sent anywhere; it is decoded in your browser.</p></noscript>
+  <div id="share-empty" hidden>
+    <p>Someone sends you a link to this page to show you their addons. In AddonForge, Settings has <b>Copy share link</b>; paste it into Discord or a chat.</p>
+    <p class="meta">The list is in the link itself, after the #. It is never sent to a server, and it holds addon names and where they come from, nothing else.</p>
+  </div>
+  <div id="share-error" hidden>
+    <p class="notice" id="share-error-text"></p>
+  </div>
+  <div id="share-list" hidden>
+    <p><span id="share-count"></span> for WoW: Forever. To install them, copy the link into AddonForge: you'll see the list first and choose what to install.</p>
+    <p class="links"><button id="share-copy" class="btn primary" type="button">Copy link for AddonForge</button> <a class="btn" href="${get}">Get AddonForge</a></p>
+    <p id="share-copied" class="meta" aria-live="polite"></p>
+    <table class="list">
+      <thead><tr><th>Addon</th><th class="c-src">Source</th></tr></thead>
+      <tbody id="share-rows"></tbody>
+    </table>
+    <p class="meta">AddonForge only links to each author's own page. It never hosts addon files.</p>
+  </div>
+</div>
+<script type="application/json" id="catalog-data">${JSON.stringify(data).replace(/</g, "\\u003c")}</script>`;
+  return page({
+    title: "Shared addon list · AddonForge",
+    desc: "A list of WoW: Forever addons someone shared from AddonForge.",
+    body,
+    script: "share.js",
+    url: "share.html",
+  });
+}
+
 function sitemap() {
   const urls = ["", "addons.html", "packs.html", "help.html", ...cat.addons.filter((e) => slugOk(e.id)).map((e) => `addons/${e.id}.html`)];
   return `<?xml version="1.0" encoding="UTF-8"?>
@@ -323,6 +363,7 @@ ${urls.map((u) => `  <url><loc>${SITE_URL}${u}</loc></url>`).join("\n")}
   write("addons.html", directory());
   write("packs.html", packsPage());
   write("help.html", helpPage());
+  write("share.html", sharePage(rel));
   write("404.html", page({ title: "Not found · AddonForge", desc: "Page not found.", body: `<h1>Not found</h1><p>That page doesn't exist. Try the <a href="${SITE_URL}addons.html">addon list</a>.</p>` }).replace(/href="(?!https?:|mailto:|#)([^"]*)"/g, `href="${SITE_URL}$1"`).replace(/src="(?!https?:)([^"]*)"/g, `src="${SITE_URL}$1"`));
   for (const e of cat.addons) {
     if (slugOk(e.id)) write(path.join("addons", `${e.id}.html`), addonPage(e));
@@ -332,7 +373,7 @@ ${urls.map((u) => `  <url><loc>${SITE_URL}${u}</loc></url>`).join("\n")}
   write(".nojekyll", "");
   // Google Search Console ownership check (added 2026-12-06). Keep it: removing it unverifies the site.
   write("googlec1cea7a3c5afd19d.html", "google-site-verification: googlec1cea7a3c5afd19d.html");
-  for (const f of ["style.css", "site.js"]) fs.copyFileSync(path.join(ROOT, "site", f), path.join(OUT, f));
+  for (const f of ["style.css", "site.js", "share.js"]) fs.copyFileSync(path.join(ROOT, "site", f), path.join(OUT, f));
   fs.copyFileSync(path.join(ROOT, "ui", "icon.svg"), path.join(OUT, "icon.svg"));
   fs.copyFileSync(path.join(ROOT, "docs", "screenshot.png"), path.join(OUT, "preview.png"));
   console.log(`site: ${cat.addons.length} addon pages, release ${rel ? rel.tag : "(none)"} -> ${OUT}`);

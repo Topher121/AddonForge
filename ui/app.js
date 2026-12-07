@@ -837,7 +837,12 @@ async function openDetail(id, installedPackage = null) {
     (e.installed ? ' \u00b7 <span class="badge ok">installed</span>' : "");
   $("detail-desc").textContent = e.desc || "";
   const localInfo = installedPackage ? `<div class="muted">Folders: ${installedPackage.folders.map(esc).join(", ")}</div>` : "";
-  $("detail-body").innerHTML = localInfo + (e.github ? '<div class="muted"><span class="spinner"></span> Reading its README\u2026</div>' : "");
+  // GitHub addons show their README and release notes; CurseForge ones their
+  // summary and the newest Forever file's changelog (read live, never stored).
+  const curseId = e.github ? null : (e.curse || installedPackage?.curse_id || null);
+  const fetchCurse = !!(curseId && settings?.has_curse);
+  const loading = e.github ? "Reading its README" : fetchCurse ? "Reading its changelog" : "";
+  $("detail-body").innerHTML = localInfo + (loading ? `<div class="muted"><span class="spinner"></span> ${loading}\u2026</div>` : "");
   const canInstall = e.github || e.wowi || e.tukui || (e.curse && !e.curse_locked && settings?.has_curse);
   $("detail-install").textContent = e.installed ? "Reinstall" : "Install";
   $("detail-install").classList.toggle("hidden", !canInstall);
@@ -845,17 +850,17 @@ async function openDetail(id, installedPackage = null) {
   $("detail-open").classList.toggle("hidden", !entryUrl(e));
   $("detail").classList.remove("hidden");
   $("detail-close").focus();
-  if (!e.github) return;
+  if (!e.github && !fetchCurse) return;
   let d = null;
   try {
-    d = await invoke("addon_details", { id });
+    d = await invoke("addon_details", { id: id || "", curse: curseId });
   } catch (_) {}
   if (seq !== detailSeq || !detailId) return;
   const parts = [localInfo];
   if (d?.image) parts.push(`<img class="shot" src="${d.image}" alt="Screenshot from the addon's README">`);
   if (d?.changelog) parts.push(`<div class="notes first"><div class="notes-title">What's new${d.changelog_version ? " in " + esc(d.changelog_version) : ""}</div><pre>${esc(d.changelog)}</pre></div>`);
   if (d?.summary) parts.push(`<div class="readme">${esc(d.summary)}</div>`);
-  if (!d?.image && !d?.summary && !d?.changelog) parts.push('<div class="muted">No README to show. Its page has the details.</div>');
+  if (!d?.image && !d?.summary && !d?.changelog) parts.push(`<div class="muted">${e.github ? "No README to show" : "No changelog to show"}. Its page has the details.</div>`);
   $("detail-body").innerHTML = parts.join("");
 }
 function closeDetail() {
@@ -1335,8 +1340,8 @@ $("btn-import").onclick = async () => {
 $("btn-share-copy").onclick = async () => {
   try {
     const share = await invoke("share_code");
-    await navigator.clipboard.writeText(share.code);
-    toast(`Share code for ${share.count} addon${share.count === 1 ? "" : "s"} copied. Paste it anywhere; whoever opens it in AddonForge sees the list before anything installs.`);
+    await navigator.clipboard.writeText(share.link);
+    toast(`Share link for ${share.count} addon${share.count === 1 ? "" : "s"} copied. Anyone can open it to see the list; pasting it into AddonForge shows it before anything installs.`);
   } catch (err) {
     toast(String(err), true);
   }
@@ -1345,7 +1350,7 @@ $("btn-share-copy").onclick = async () => {
 async function openShareCode() {
   const code = $("share-input").value.trim();
   if (!code) {
-    toast("Paste a share code first (it starts with AF1:)", true);
+    toast("Paste a share link or code first", true);
     return;
   }
   try {

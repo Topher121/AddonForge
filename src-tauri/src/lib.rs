@@ -1635,12 +1635,35 @@ async fn catalog_icons(app: State<'_, Shared>, ids: Vec<String>) -> Result<HashM
 /// for now (README excerpt and its first screenshot); other sources return
 /// nothing and the UI shows the catalogue description and a link.
 #[tauri::command]
-async fn addon_details(app: State<'_, Shared>, id: String) -> Result<icons::Details, String> {
+async fn addon_details(app: State<'_, Shared>, id: String, curse: Option<u64>) -> Result<icons::Details, String> {
     let cat = catalog_cached(&app).await;
-    let Some(e) = cat.addons.iter().find(|e| e.id == id) else { return Ok(icons::Details::default()) };
-    match &e.github {
-        Some(repo) => Ok(icons::github_details(&app.client, repo).await),
-        None => Ok(icons::Details::default()),
+    let entry = cat.addons.iter().find(|e| e.id == id);
+    if let Some(repo) = entry.and_then(|e| e.github.as_ref()) {
+        return Ok(icons::github_details(&app.client, repo).await);
+    }
+    // CurseForge: the catalogue's id, else the one the installed row carries.
+    let Some(curse) = entry.and_then(|e| e.curse).or(curse) else { return Ok(icons::Details::default()) };
+    if !sources::curseforge::available() {
+        return Ok(icons::Details::default());
+    }
+    let prerelease = app.state.lock().await.allow_prerelease;
+    match sources::curseforge::changelog(&app.client, curse, prerelease).await {
+        Ok(Some(c)) => Ok(curse_details(c)),
+        Ok(None) => Ok(icons::Details::default()),
+        Err(e) => {
+            logi!("CurseForge changelog for {curse}: {e}");
+            Ok(icons::Details::default())
+        }
+    }
+}
+
+fn curse_details(c: sources::curseforge::Changelog) -> icons::Details {
+    let text = icons::release_notes(&sources::curseforge::changelog_text(&c.html));
+    icons::Details {
+        summary: Some(c.summary).filter(|s| !s.is_empty()),
+        image: None,
+        changelog: Some(text).filter(|t| !t.is_empty()),
+        changelog_version: Some(c.version).filter(|v| !v.is_empty()),
     }
 }
 
@@ -2025,6 +2048,9 @@ async fn import_plan(app: &App, file: ExportFile) -> Result<Vec<ImportRow>, Stri
 // same plan as importing a file, and nothing installs until the user says so.
 
 const SHARE_PREFIX: &str = "AF1:";
+/// The website page that shows a share code to people without the app. The
+/// code goes after the #, so the page decodes it and no server ever sees it.
+const SHARE_PAGE: &str = "https://topher121.github.io/AddonForge/share.html#";
 const SHARE_MAX_CHARS: usize = 64 * 1024;
 const SHARE_MAX_JSON: u64 = 512 * 1024;
 const SHARE_MAX_ADDONS: usize = 500;
@@ -2044,6 +2070,13 @@ fn decode_share(code: &str) -> Result<ExportFile, String> {
     use std::io::Read;
     const BAD: &str = "That isn't an AddonForge share code (they start with AF1:)";
     let code: String = code.trim().trim_matches('`').chars().filter(|c| !c.is_whitespace()).collect();
+    // A pasted share link: the code is everything after the last #, and some
+    // chat apps escape its colon.
+    let code = code.rsplit('#').next().unwrap_or_default().to_string();
+    let code = match code.get(..6) {
+        Some(p) if p.eq_ignore_ascii_case("AF1%3A") => format!("{SHARE_PREFIX}{}", &code[6..]),
+        _ => code,
+    };
     if code.len() > SHARE_MAX_CHARS {
         return Err("That share code is too long".into());
     }
@@ -2071,6 +2104,7 @@ fn decode_share(code: &str) -> Result<ExportFile, String> {
 #[derive(Serialize)]
 struct ShareCode {
     code: String,
+    link: String,
     count: usize,
 }
 
@@ -2082,7 +2116,8 @@ async fn share_code(app: State<'_, Shared>) -> Result<ShareCode, String> {
         a.folders.clear();
     }
     let count = data.addons.len();
-    Ok(ShareCode { code: encode_share(&data)?, count })
+    let code = encode_share(&data)?;
+    Ok(ShareCode { link: format!("{SHARE_PAGE}{code}"), code, count })
 }
 
 #[tauri::command]
@@ -2446,7 +2481,8 @@ pub fn cli(args: &[String]) -> i32 {
                     a.version = None;
                     a.folders.clear();
                 }
-                Ok(serde_json::json!({ "count": data.addons.len(), "code": encode_share(&data)? }))
+                let code = encode_share(&data)?;
+                Ok(serde_json::json!({ "count": data.addons.len(), "link": format!("{SHARE_PAGE}{code}"), "code": code }))
             }
             "share-open" => {
                 let code = args.get(1).ok_or("usage: share-open <code>")?;
@@ -2477,6 +2513,14 @@ pub fn cli(args: &[String]) -> i32 {
                     "pick": format!("{:?}", sources::curseforge::pick_file(m, st.allow_prerelease)),
                     "get": sources::curseforge::get_link(m, st.allow_prerelease),
                 })).collect()))
+            }
+            "changelog" => {
+                // Dry look at what the details window shows for a CurseForge project.
+                let id: u64 = args.get(1).and_then(|s| s.parse().ok()).ok_or("usage: changelog <curseforge project id>")?;
+                let prerelease = app.state.lock().await.allow_prerelease;
+                let c = sources::curseforge::changelog(&app.client, id, prerelease).await.map_err(err)?;
+                let d = c.map(curse_details).unwrap_or_default();
+                Ok(serde_json::json!({ "summary": d.summary, "version": d.changelog_version, "changelog": d.changelog }))
             }
             "curse" => {
                 let id: u64 = args.get(1).and_then(|s| s.parse().ok()).ok_or("usage: curse <project id> [--force]")?;
@@ -2664,6 +2708,11 @@ mod tests {
         assert_eq!(back.addons.len(), 27);
         assert_eq!(back.addons[25].source, Some(Source::Curse(61284)));
         assert_eq!(back.addons[26].source, None);
+        // The website link works too, with the colon escaped or not.
+        assert_eq!(decode_share(&format!("{SHARE_PAGE}{code}")).unwrap().addons.len(), 27);
+        let escaped = format!("{SHARE_PAGE}AF1%3a{}", &code[4..]);
+        assert_eq!(decode_share(&escaped).unwrap().addons.len(), 27);
+        assert!(decode_share("https://example.com/#nothing").is_err());
     }
 
     #[test]
