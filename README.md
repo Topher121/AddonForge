@@ -9,7 +9,9 @@ Website: **[topher121.github.io/AddonForge](https://topher121.github.io/AddonFor
 - `AddonForge-Setup-…exe`: installs to your user folder with a Start menu shortcut and an uninstaller. No admin rights needed.
 - `AddonForge-v…exe`: portable, run it from anywhere, nothing installed.
 
-Either one updates itself when a new build is out. The Windows files are not code-signed yet, so SmartScreen may show an unknown-publisher warning. A Defender malware detection is a separate issue: if Defender blocks a file, report the build number and detection name; do not disable antivirus or add an exclusion. If AddonForge disappears after an update, the previous version is kept for one more launch (installed copy: `addonforge.exe.old` in `%LOCALAPPDATA%\AddonForge`; portable: the old file next to it), or reinstall from the releases page. Your addons and settings are not affected.
+Either one updates itself when a new build is out. Since build 40 both files are code-signed by **Pocket Forge Studios Ltd**; Windows SmartScreen can still show a blue "Windows protected your PC" box for a while after a new release, because reputation builds up per publisher over time. A Defender malware detection is a separate issue: if Defender blocks a file, report the build number and detection name; do not disable antivirus or add an exclusion. If AddonForge disappears after an update, the previous version is kept for one more launch (installed copy: `addonforge.exe.old` in `%LOCALAPPDATA%\AddonForge`; portable: the old file next to it), or reinstall from the releases page. Your addons and settings are not affected.
+
+New to it? The [FAQ](docs/FAQ.md) answers the common questions: is it safe, what it downloads, where files go, how to undo things.
 
 ![AddonForge: Find addons, the catalogue and CurseForge in one list](docs/screenshot.png)
 
@@ -28,13 +30,15 @@ On top of that there is a **catalogue**: [`catalog/forever.json`](catalog/foreve
 ## What it does
 
 - **Starter packs** for people new to addons: six hand-picked sets (a good start, levelling, dungeons and raids, quality of life, bags, chat) with one-click install, plus a plain-English guide to what addons are, where they live and how to turn them on.
-- Click any addon to read about it: description, download count, last update, the first screenshot and text from its README (fetched through GitHub, cached for a day).
+- Click any addon to read about it: description, download count, last update, the first screenshot and text from its README (fetched through GitHub, cached for a day), and the latest changelog from GitHub or CurseForge.
 - Sort the catalogue by name, most downloaded or recently updated. Download totals come from a daily GitHub Action that sums each author's release downloads into [`catalog/stats.json`](catalog/stats.json).
 - Finds your WoW: Forever install and lists every addon in it, grouped properly (BigWigs and its twelve zone folders are one row).
 - Checks for updates in parallel, straight from where each author publishes.
-- Installs from the catalogue, from **any GitHub repo** you paste in, or from a **CurseForge search** covering every Forever addon they list.
+- Installs from the catalogue, from **any GitHub repo** you paste in, from a **CurseForge search** covering every Forever addon they list, or from a **ZIP you downloaded yourself** (pick it, or drop it on the window). A ZIP gets the same safety checks as any other download.
 - Tells you when an addon is missing a required dependency, with a one-click install if the catalogue knows it.
+- Warns when an installed addon's files are for a different edition of the game (a Retail or Classic build sitting in Forever), because the game won't load them.
 - Pin an addon to hold it at its current version. Ignore one to hide it.
+- Remove an addon from its row menu. Addons AddonForge installed are deleted; ones it didn't install go to the Recycle Bin, after asking, so you can get them back. Saved settings in `WTF` are left alone either way.
 - Optional pre-release toggle for authors who only ship Forever builds as betas.
 - Export your addon list to a small file, or copy it as a **share link**: one line to paste into Discord. It opens a page listing the addons, even for people without AddonForge, and pasting it into AddonForge installs what's missing in one go. The list lives inside the link (after the #), so no server ever sees it. Names and sources only.
 - **Patch-day check**: when Blizzard patches Forever, it tells you which of your addons haven't been updated for the new patch yet.
@@ -43,6 +47,23 @@ On top of that there is a **catalogue**: [`catalog/forever.json`](catalog/foreve
 - Updates itself: a banner appears when a new build is out, one click swaps the exe.
 - "Report a problem" builds a diagnostics report and opens a GitHub issue form or an email with it filled in. The GitHub form gets the report in its URL, so GitHub receives the text when the page opens, though nothing is posted until you submit. Email leaves when you press send. "Copy diagnostics" shows the report without sending anything.
 - Keeps a small local log next to its settings file, never uploaded.
+
+## How installs, updates and backups work
+
+- **Installing or updating an addon.** AddonForge downloads the zip straight from where the author publishes it, checks it (see the zip rules above), unpacks it in a temporary folder inside `AddOns`, moves the old folders aside, then puts the new ones in place. If anything fails part-way, the old folders are put back. Close WoW first: Windows won't let a folder the game is using be moved.
+- **Your settings.** Addon settings live in the game's `WTF` folder. AddonForge never writes to it. Before a round of updates it zips `WTF` into `Documents\AddonForge backups` (on by default, can be turned off in Settings → Backups), keeping the newest five automatic backups. Backups you make with the button are never deleted. Restoring is manual: close WoW and unzip a backup over the `WTF` folder.
+- **No rollback of addon versions.** AddonForge always installs the newest release (or newest pre-release, if you turned that on). It does not keep old addon versions or offer to install an older one. Pin an addon to stop it updating; to go back to an older version, download that release from the author's page and use *Install downloaded ZIP*.
+- **Updating AddonForge itself.** At launch it reads a small update manifest from this repo's latest GitHub release. The manifest is signed, and the new exe is checked against the manifest's SHA-256 before it is used. One click downloads it, swaps the exe in place (so shortcuts keep working) and restarts. If the new version fails to start, the previous one is put back.
+- **Where things live** (Windows): settings `%APPDATA%\AddonForge\state.json`, the log `addonforge.log` beside it, cached icons and README previews in `%APPDATA%\AddonForge\icons`, the installed app in `%LOCALAPPDATA%\AddonForge`, backups in `Documents\AddonForge backups`. Addons go in your game's `Interface\AddOns` folder, nowhere else.
+
+## Known limits
+
+- **WoW: Forever only.** The catalogue, starter packs and CurseForge search are all for Forever. AddonForge can recognise Retail and Classic installs but doesn't support managing them.
+- **Windows first.** macOS works from source (see below); there is no Mac release.
+- **Some addons can't be downloaded by AddonForge.** CurseForge authors who switched off third-party downloads, and addons that live only on Wago, show a link to their page instead. AddonForge still tells you when they have a new version where it can.
+- **Addons it can't place.** A folder with no source ids in its `.toc`, no catalogue entry and no CurseForge fingerprint match shows "No update source found". It stays installed and works; AddonForge just can't update it.
+- **No older versions, no automatic restore.** See above.
+- **The startup checks can't be turned off.** Every launch reads the catalogue and checks your addons for updates.
 
 ## How it's built
 
@@ -66,6 +87,18 @@ Needs Rust (rustup), the MSVC build tools and Node.
 npm install
 npm run dev      # run with hot reload of the UI folder
 npm run build    # portable exe in src-tauri/target/release/
+```
+
+Local builds are not code-signed. Release builds (signed exe, installer, signed update manifest and catalogue signature) are made by the maintainer only; the signing keys never live in this repo.
+
+Checks to run before a pull request (GitHub runs them on pull requests too):
+
+```
+node scripts/security-check.mjs     # fails if a security protection was weakened
+cd src-tauri && cargo test           # Rust unit tests
+node scripts/test-ui.js              # UI behaviour, no window needed
+node scripts/test-share.js           # share-link page
+node scripts/validate-catalog.js     # catalogue entries
 ```
 
 The original ember-and-anvil app icon lives in `icon.svg`. Run
@@ -96,9 +129,9 @@ Want an addon listed? See [CONTRIBUTING.md](CONTRIBUTING.md): one JSON entry and
 
 ## Code signing policy
 
-The Windows files do not currently have a code-signing certificate. SignPath Foundation declined the initial application and invited a later reapplication as the project gains recognition.
+From build 40, every Windows release file (the app exe and the installer) is code-signed by **Pocket Forge Studios Ltd** and timestamped. You can check it yourself: right-click the file → Properties → Digital Signatures. A file from this project with no signature, or a different signer, did not come from this project. (Builds before 40 were unsigned; an earlier application to SignPath Foundation's free open-source signing was declined with an invitation to reapply later.)
 
-From build 27, AddonForge verifies a project signature on its update manifest and checks the downloaded executable against the manifest's SHA-256 checksum. This protects update authenticity and integrity; it is separate from Windows publisher signing.
+Separately, from build 27, AddonForge verifies a project signature on its update manifest and checks the downloaded executable against the manifest's SHA-256 checksum before using it. The catalogue on GitHub is signed the same way: if `catalog/forever.json` doesn't match `catalog/forever.json.sig`, the app ignores it and uses the copy built into the exe.
 
 **Roles**
 - Authors, reviewers and approvers: [Project maintainer](https://github.com/Topher121/AddonForge) (sole maintainer).
@@ -112,7 +145,9 @@ AddonForge does not collect or send personal data and has no telemetry, accounts
 - api.curseforge.com and edge.forgecdn.net: CurseForge addon lookups and downloads (only for addons whose authors allow third-party downloads).
 - api.mmoui.com: WoWInterface addon lookups and the download hosts it returns.
 - api.tukui.org: TukUI addon lookups and the download hosts it returns.
-- media.forgecdn.net, wago.io hosts, www.wowinterface.com and cdn-wow.mmoui.com: only for the preview image, when the first screenshot in a GitHub-hosted addon's README lives there.
+- media.forgecdn.net, wago.io hosts, www.wowinterface.com and cdn-wow.mmoui.com: only for images, when the first screenshot in a GitHub-hosted addon's README lives there, or when a catalogue entry sets its own `icon` there.
+
+Links you click (an addon's page, the share page, Ko-fi, Discord, a GitHub issue form) open in your own browser, not in AddonForge.
 
 Every request is HTTPS, and a site can redirect it to another host (GitHub's downloads do). At launch the app reads the catalogue, download totals and its own update manifest from this repo, then checks your installed addons for updates; there's no setting to turn that off.
 
