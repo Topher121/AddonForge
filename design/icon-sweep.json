@@ -1,0 +1,1828 @@
+{
+  "app": "AddonForge",
+  "generated": "2026-12-16",
+  "note": "Audit only. Line numbers are against main at the time of the audit (base b248681). Sprite target: ui/icons/icons.svg, symbols named i-<id>. Accessible text must stay in the DOM (aria-label or .sr-only) so screen readers and scripts/test-ui.js still find it.",
+  "icons": [
+    {
+      "id": "addon-stack",
+      "description": "Three stacked flat ingots/plates, slightly offset, top one with a small notch. Stands for 'your addons' as a pile of forged parts.",
+      "uses": [
+        {
+          "file": "ui/index.html",
+          "line": 19,
+          "current": "My addons (tab)",
+          "mode": "icon + short word",
+          "a11y": "My addons",
+          "screen": "Header, tabs and footer",
+          "priority": "P2",
+          "note": "Tab keeps its word; icon goes before it."
+        },
+        {
+          "file": "ui/index.html",
+          "line": 50,
+          "current": "12 addons",
+          "mode": "icon + number",
+          "a11y": "12 addons installed",
+          "screen": "My addons: toolbar and counts",
+          "priority": "P1",
+          "note": "Drop the word span (stat-total-word) visually; keep it in sr-only."
+        }
+      ],
+      "sizes": [
+        14,
+        16
+      ],
+      "priority": "P1"
+    },
+    {
+      "id": "attention",
+      "description": "Rounded-corner triangle with an exclamation bar and dot.",
+      "uses": [
+        {
+          "file": "ui/index.html",
+          "line": 51,
+          "current": "4 need attention",
+          "mode": "icon + number",
+          "a11y": "4 addons need attention",
+          "screen": "My addons: toolbar and counts",
+          "priority": "P1",
+          "note": "Could become a button that sets the Needs attention filter (optional)."
+        }
+      ],
+      "sizes": [
+        12,
+        14,
+        16
+      ],
+      "priority": "P1"
+    },
+    {
+      "id": "check",
+      "description": "Single bold check mark, no circle. Replaces the CSS text glyph and the ' ✓' text in chips.",
+      "uses": [
+        {
+          "file": "ui/app.js",
+          "line": 175,
+          "current": "Up to date",
+          "mode": "icon only",
+          "a11y": "Up to date",
+          "screen": "My addons: addon rows",
+          "priority": "P1",
+          "note": "Already a CSS ✓ (style.css:276) next to the word; drop the visible word, keep sr-only text."
+        },
+        {
+          "file": "ui/app.js",
+          "line": 738,
+          "current": "installed (badge)",
+          "mode": "icon only",
+          "a11y": "Installed",
+          "screen": "Find addons",
+          "priority": "P1",
+          "note": "Also curse rows app.js:931."
+        },
+        {
+          "file": "ui/app.js",
+          "line": 1086,
+          "current": "Installed (pack button, disabled)",
+          "mode": "icon only",
+          "a11y": "Every installable addon in this pack is installed",
+          "screen": "Starter packs",
+          "priority": "P2",
+          "note": "'Nothing to install' stays words."
+        },
+        {
+          "file": "ui/app.js",
+          "line": 1083,
+          "current": "' ✓' text after an installed chip",
+          "mode": "icon only",
+          "a11y": "Installed",
+          "screen": "Starter packs",
+          "priority": "P2",
+          "note": "Chip title already says 'Installed'."
+        },
+        {
+          "file": "ui/app.js",
+          "line": 831,
+          "current": "Installed 2.1",
+          "mode": "icon + number",
+          "a11y": "Installed version 2.1",
+          "screen": "Details window",
+          "priority": "P1",
+          "note": "TEST-COUPLED: /Installed 2.*Available 3 \\(beta\\)/ in detail-meta; keep the words in sr-only spans."
+        },
+        {
+          "file": "ui/app.js",
+          "line": 1372,
+          "current": "2 already installed",
+          "mode": "icon + number",
+          "a11y": "2 already installed",
+          "screen": "Settings",
+          "priority": "P2"
+        },
+        {
+          "file": "ui/app.js",
+          "line": 1375,
+          "current": "installed (import plan row)",
+          "mode": "icon only",
+          "a11y": "Already installed",
+          "screen": "Settings",
+          "priority": "P3"
+        },
+        {
+          "file": "ui/app.js",
+          "line": 89,
+          "current": "Every success toast (Installed X, Removed X, Diagnostics copied…)",
+          "mode": "icon + word (word stays)",
+          "a11y": "(decorative; toast text is read by role=status)",
+          "screen": "Toasts",
+          "priority": "P2",
+          "note": "Add the icon with a CSS ::before on .toast (mask-image url to the sprite), not in textContent. TEST-COUPLED: tests read the toast text."
+        }
+      ],
+      "sizes": [
+        12,
+        14,
+        16
+      ],
+      "priority": "P1"
+    },
+    {
+      "id": "check-updates",
+      "description": "Circular arrow (one open loop) with a small up-chevron in the middle. 'Ask every source if there is something newer'.",
+      "uses": [
+        {
+          "file": "ui/index.html",
+          "line": 46,
+          "current": "Check for updates",
+          "mode": "icon + short word",
+          "a11y": "Check for updates",
+          "screen": "My addons: toolbar and counts",
+          "priority": "P1",
+          "note": "Visible word 'Check'."
+        }
+      ],
+      "sizes": [
+        16
+      ],
+      "priority": "P1"
+    },
+    {
+      "id": "close",
+      "description": "X made of two 45-degree strokes, 10px span at 16px.",
+      "uses": [
+        {
+          "file": "ui/index.html",
+          "line": 225,
+          "current": "× (close)",
+          "mode": "icon only",
+          "a11y": "Close",
+          "screen": "Details window",
+          "priority": "P1",
+          "note": "Already has aria-label 'Close'."
+        }
+      ],
+      "sizes": [
+        16,
+        20
+      ],
+      "priority": "P1"
+    },
+    {
+      "id": "downloads",
+      "description": "Down arrow over three short horizontal tally bars. A download COUNT, kept visibly different from the 'install' tray arrow.",
+      "uses": [
+        {
+          "file": "ui/index.html",
+          "line": 98,
+          "current": "Downloads (column heading)",
+          "mode": "icon only",
+          "a11y": "Downloads. Sort highest to lowest.",
+          "screen": "Find addons",
+          "priority": "P3",
+          "note": "Other headings stay words."
+        },
+        {
+          "file": "ui/app.js",
+          "line": 740,
+          "current": "2.3M (download count)",
+          "mode": "icon + number",
+          "a11y": "2,300,000 downloads, all time, counted on GitHub",
+          "screen": "Find addons",
+          "priority": "P1",
+          "note": "Keep the existing title text as the tooltip. TEST-COUPLED: '2,000,000 downloads, all time, counted on GitHub'."
+        },
+        {
+          "file": "ui/app.js",
+          "line": 833,
+          "current": "2.3M downloads",
+          "mode": "icon + number",
+          "a11y": "2.3 million downloads",
+          "screen": "Details window",
+          "priority": "P1"
+        }
+      ],
+      "sizes": [
+        12,
+        14
+      ],
+      "priority": "P1"
+    },
+    {
+      "id": "error",
+      "description": "Octagon with an X inside (a stop-plate). Used for failed checks and failed updates.",
+      "uses": [
+        {
+          "file": "ui/app.js",
+          "line": 178,
+          "current": "Update failed / Error",
+          "mode": "icon + short word",
+          "a11y": "Update failed (or: Error)",
+          "screen": "My addons: addon rows",
+          "priority": "P1",
+          "note": "Visible 'Failed' / 'Error'; the explanation note under the row stays words. TEST-COUPLED: /Update failed/."
+        },
+        {
+          "file": "ui/app.js",
+          "line": 89,
+          "current": "Every error toast (.toast.bad)",
+          "mode": "icon + word (word stays)",
+          "a11y": "(decorative)",
+          "screen": "Toasts",
+          "priority": "P2",
+          "note": "Error text must stay words."
+        }
+      ],
+      "sizes": [
+        12,
+        14,
+        16
+      ],
+      "priority": "P1"
+    },
+    {
+      "id": "forever",
+      "description": "Infinity loop drawn as one continuous stroke, slightly flattened. Marks a WoW: Forever build. Generic symbol, not a Blizzard mark.",
+      "uses": [
+        {
+          "file": "ui/app.js",
+          "line": 731,
+          "current": "Forever (badge)",
+          "mode": "icon only",
+          "a11y": "Has a WoW: Forever build",
+          "screen": "Find addons",
+          "priority": "P1"
+        },
+        {
+          "file": "ui/app.js",
+          "line": 836,
+          "current": "Forever / No Forever build / installed badges",
+          "mode": "icon only",
+          "a11y": "Has a WoW: Forever build / No WoW: Forever build / Installed",
+          "screen": "Details window",
+          "priority": "P2",
+          "note": "Same rule as the list rows."
+        }
+      ],
+      "sizes": [
+        12,
+        14
+      ],
+      "priority": "P1"
+    },
+    {
+      "id": "install",
+      "description": "Down arrow dropping into an open tray (a U-shaped bracket).",
+      "uses": [
+        {
+          "file": "ui/app.js",
+          "line": 304,
+          "current": "Install (options menu)",
+          "mode": "icon + word (word stays)",
+          "a11y": "Install",
+          "screen": "My addons: addon rows",
+          "priority": "P2"
+        },
+        {
+          "file": "ui/app.js",
+          "line": 292,
+          "current": "install (mini button beside a missing dependency)",
+          "mode": "icon only",
+          "a11y": "Install <dependency name>",
+          "screen": "My addons: addon rows",
+          "priority": "P2"
+        },
+        {
+          "file": "ui/index.html",
+          "line": 93,
+          "current": "Install (GitHub repo offer)",
+          "mode": "icon + word (word stays)",
+          "a11y": "Install <owner/repo> from GitHub",
+          "screen": "Find addons",
+          "priority": "P3",
+          "note": "The offer sentence stays words."
+        },
+        {
+          "file": "ui/app.js",
+          "line": 743,
+          "current": "Install (row button)",
+          "mode": "icon + word (word stays)",
+          "a11y": "Install <addon name>",
+          "screen": "Find addons",
+          "priority": "P1",
+          "note": "First-time users need the word; icon in front."
+        },
+        {
+          "file": "ui/app.js",
+          "line": 1086,
+          "current": "Install all (4)",
+          "mode": "icon + number",
+          "a11y": "Install all 4 addons in this pack",
+          "screen": "Starter packs",
+          "priority": "P2",
+          "note": "Visible: install icon + 'All' + count."
+        },
+        {
+          "file": "ui/index.html",
+          "line": 238,
+          "current": "Install / Reinstall",
+          "mode": "icon + word (word stays)",
+          "a11y": "Install / Reinstall",
+          "screen": "Details window",
+          "priority": "P2"
+        },
+        {
+          "file": "ui/app.js",
+          "line": 1372,
+          "current": "2 to install",
+          "mode": "icon + number",
+          "a11y": "2 to install",
+          "screen": "Settings",
+          "priority": "P2"
+        },
+        {
+          "file": "ui/app.js",
+          "line": 1378,
+          "current": "Install 2 missing",
+          "mode": "icon + word (word stays)",
+          "a11y": "Install 2 missing addons",
+          "screen": "Settings",
+          "priority": "P2",
+          "note": "Bulk install confirmation: the word stays."
+        }
+      ],
+      "sizes": [
+        14,
+        16
+      ],
+      "priority": "P1"
+    },
+    {
+      "id": "more",
+      "description": "Three dots in a row (horizontal ellipsis), dots 2px at 16px.",
+      "uses": [
+        {
+          "file": "ui/app.js",
+          "line": 303,
+          "current": "··· (row options)",
+          "mode": "icon only",
+          "a11y": "Options for <addon name>",
+          "screen": "My addons: addon rows",
+          "priority": "P1",
+          "note": "Already has this aria-label; swap the text dots for the glyph."
+        }
+      ],
+      "sizes": [
+        16
+      ],
+      "priority": "P1"
+    },
+    {
+      "id": "not-forever",
+      "description": "The forever loop with a diagonal slash through it.",
+      "uses": [
+        {
+          "file": "ui/app.js",
+          "line": 273,
+          "current": "not for Forever (flag)",
+          "mode": "icon + short word",
+          "a11y": "Not for Forever: no 16001 interface or _Forever toc found",
+          "screen": "My addons: addon rows",
+          "priority": "P2",
+          "note": "Visible 'Not Forever' in --warn. Keep a word: new users can't guess the loop symbol."
+        },
+        {
+          "file": "ui/app.js",
+          "line": 731,
+          "current": "No Forever build (badge)",
+          "mode": "icon + short word",
+          "a11y": "No WoW: Forever build",
+          "screen": "Find addons",
+          "priority": "P1",
+          "note": "Visible 'No Forever'."
+        }
+      ],
+      "sizes": [
+        12,
+        14
+      ],
+      "priority": "P1"
+    },
+    {
+      "id": "pinned",
+      "description": "Pushpin seen at 45 degrees, needle down-left.",
+      "uses": [
+        {
+          "file": "ui/app.js",
+          "line": 274,
+          "current": "pinned (flag)",
+          "mode": "icon only",
+          "a11y": "Pinned: updates held back",
+          "screen": "My addons: addon rows",
+          "priority": "P1"
+        },
+        {
+          "file": "ui/app.js",
+          "line": 305,
+          "current": "Pin version (options menu)",
+          "mode": "icon + word (word stays)",
+          "a11y": "Pin version",
+          "screen": "My addons: addon rows",
+          "priority": "P2"
+        }
+      ],
+      "sizes": [
+        12,
+        14,
+        16
+      ],
+      "priority": "P1"
+    },
+    {
+      "id": "rescan",
+      "description": "Folder outline with two curved arrows chasing each other around it. 'Read the AddOns folder again'.",
+      "uses": [
+        {
+          "file": "ui/index.html",
+          "line": 45,
+          "current": "Rescan",
+          "mode": "icon only",
+          "a11y": "Rescan the AddOns folder",
+          "screen": "My addons: toolbar and counts",
+          "priority": "P1"
+        }
+      ],
+      "sizes": [
+        16
+      ],
+      "priority": "P1"
+    },
+    {
+      "id": "retry",
+      "description": "Counter-clockwise circular arrow with the head at 10 o'clock.",
+      "uses": [
+        {
+          "file": "ui/app.js",
+          "line": 285,
+          "current": "Retry (row button after a failed update)",
+          "mode": "icon only",
+          "a11y": "Retry updating <addon name>",
+          "screen": "My addons: addon rows",
+          "priority": "P1"
+        }
+      ],
+      "sizes": [
+        14,
+        16
+      ],
+      "priority": "P1"
+    },
+    {
+      "id": "spinner",
+      "description": "Existing CSS ring spinner (.spinner). Keep it, do not redraw; listed so every 'Checking/Installing/Downloading' state uses it with a screen-reader word.",
+      "uses": [
+        {
+          "file": "ui/app.js",
+          "line": 1467,
+          "current": "Downloading (Update now button)",
+          "mode": "icon + short word",
+          "a11y": "Downloading AddonForge update",
+          "screen": "Banners",
+          "priority": "P3",
+          "note": "Keep the word: it restarts the app."
+        },
+        {
+          "file": "ui/app.js",
+          "line": 530,
+          "current": "Checking… (Check button while busy)",
+          "mode": "icon only",
+          "a11y": "Checking for updates",
+          "screen": "My addons: toolbar and counts",
+          "priority": "P1",
+          "note": "Set aria-busy and keep the aria-label; reset at app.js:544."
+        },
+        {
+          "file": "ui/app.js",
+          "line": 183,
+          "current": "Checking (spinner + word)",
+          "mode": "icon only",
+          "a11y": "Checking",
+          "screen": "My addons: addon rows",
+          "priority": "P1"
+        },
+        {
+          "file": "ui/app.js",
+          "line": 1167,
+          "current": "Installing (spinner + word)",
+          "mode": "icon only",
+          "a11y": "Installing",
+          "screen": "Find addons",
+          "priority": "P2",
+          "note": "Also app.js:1033, 1175."
+        },
+        {
+          "file": "ui/app.js",
+          "line": 1112,
+          "current": "2 / 5: AddonName (pack install progress)",
+          "mode": "icon + number",
+          "a11y": "Installing 2 of 5: AddonName",
+          "screen": "Starter packs",
+          "priority": "P2",
+          "note": "Visible: spinner + '2/5'; the name moves to aria-label."
+        },
+        {
+          "file": "ui/app.js",
+          "line": 1225,
+          "current": "Scanning drives…",
+          "mode": "icon + word (word stays)",
+          "a11y": "Scanning drives",
+          "screen": "Settings",
+          "priority": "P3"
+        },
+        {
+          "file": "ui/app.js",
+          "line": 1386,
+          "current": "1 / 2: AddonName (import progress)",
+          "mode": "icon + number",
+          "a11y": "Installing 1 of 2: AddonName",
+          "screen": "Settings",
+          "priority": "P3"
+        },
+        {
+          "file": "ui/app.js",
+          "line": 1304,
+          "current": "Backing up…",
+          "mode": "icon + word (word stays)",
+          "a11y": "Backing up",
+          "screen": "Settings",
+          "priority": "P3"
+        }
+      ],
+      "sizes": [
+        11,
+        14
+      ],
+      "priority": "P1"
+    },
+    {
+      "id": "update",
+      "description": "Ember arrow: a solid upward arrow sitting on a short horizontal bar (the anvil face). The app's signature action icon, drawn in accent brass.",
+      "uses": [
+        {
+          "file": "ui/app.js",
+          "line": 262,
+          "current": "Update all (3)",
+          "mode": "icon + number",
+          "a11y": "Update all (3)",
+          "screen": "My addons: toolbar and counts",
+          "priority": "P1",
+          "note": "Visible: ember arrow + 'All' + count. TEST-COUPLED: test-ui.js expects 'Update all (1)'; keep that exact string in aria-label so innerHTML still matches."
+        },
+        {
+          "file": "ui/index.html",
+          "line": 50,
+          "current": "3 updates available",
+          "mode": "icon + number",
+          "a11y": "3 updates available",
+          "screen": "My addons: toolbar and counts",
+          "priority": "P1"
+        },
+        {
+          "file": "ui/app.js",
+          "line": 176,
+          "current": "Update available",
+          "mode": "icon + number",
+          "a11y": "Update available: 2.3.1",
+          "screen": "My addons: addon rows",
+          "priority": "P1",
+          "note": "Visible: ember arrow + the new version (remote_version) when known, else icon only."
+        },
+        {
+          "file": "ui/app.js",
+          "line": 302,
+          "current": "Update (row button)",
+          "mode": "icon only",
+          "a11y": "Update <addon name>",
+          "screen": "My addons: addon rows",
+          "priority": "P1",
+          "note": "Primary brass button, icon only, ~28px square."
+        },
+        {
+          "file": "ui/app.js",
+          "line": 304,
+          "current": "Update (options menu)",
+          "mode": "icon + word (word stays)",
+          "a11y": "Update",
+          "screen": "My addons: addon rows",
+          "priority": "P2",
+          "note": "Menu items keep words; icon goes in front."
+        },
+        {
+          "file": "ui/app.js",
+          "line": 832,
+          "current": "Available 2.3 (beta)",
+          "mode": "icon + number",
+          "a11y": "Available version 2.3 (beta)",
+          "screen": "Details window",
+          "priority": "P1",
+          "note": "Beta shown with the beta icon."
+        },
+        {
+          "file": "ui/app.js",
+          "line": 582,
+          "current": "5 updated, 1 failed (Zulu), 1 skipped",
+          "mode": "icon + number",
+          "a11y": "5 updated, 1 failed (Zulu), 1 skipped",
+          "screen": "Toasts",
+          "priority": "P3",
+          "note": "Visible: ember 5 · error 1 (Zulu) · skip 1. RISKY: tests expect /^5 updated/ and /1 updated, 1 failed \\(Zulu\\)/ on the toast text; only do it if the text stays in an sr-only span and tests are updated to read it. Otherwise leave as text."
+        }
+      ],
+      "sizes": [
+        12,
+        14,
+        16
+      ],
+      "priority": "P1"
+    },
+    {
+      "id": "update-elsewhere",
+      "description": "Upward arrow leaving the top-right corner of a square (external update). Generic, never the CurseForge logo: 'an update exists but you fetch it on its site'.",
+      "uses": [
+        {
+          "file": "ui/index.html",
+          "line": 50,
+          "current": "2 on CurseForge",
+          "mode": "icon + number",
+          "a11y": "2 updates to get from CurseForge",
+          "screen": "My addons: toolbar and counts",
+          "priority": "P1"
+        },
+        {
+          "file": "ui/app.js",
+          "line": 177,
+          "current": "Update on CurseForge",
+          "mode": "icon + short word",
+          "a11y": "Update on CurseForge",
+          "screen": "My addons: addon rows",
+          "priority": "P1",
+          "note": "Visible word 'CurseForge'. TEST-COUPLED: /Update on CurseForge/ must stay in sr-only text."
+        },
+        {
+          "file": "ui/app.js",
+          "line": 770,
+          "current": "· 4,500 more on CurseForge",
+          "mode": "icon + number",
+          "a11y": "4,500 more on CurseForge",
+          "screen": "Find addons",
+          "priority": "P2",
+          "note": "Reuses the external-source arrow: these results come from CurseForge's search."
+        },
+        {
+          "file": "ui/app.js",
+          "line": 958,
+          "current": "300 of 4,500 from CurseForge",
+          "mode": "icon + number",
+          "a11y": "300 of 4,500 from CurseForge",
+          "screen": "Find addons",
+          "priority": "P3",
+          "note": "Visible '300 / 4,500'."
+        }
+      ],
+      "sizes": [
+        12,
+        14,
+        16
+      ],
+      "priority": "P1"
+    },
+    {
+      "id": "zip-install",
+      "description": "Archive box with a zipper stripe down the front and a down arrow entering the top.",
+      "uses": [
+        {
+          "file": "ui/index.html",
+          "line": 44,
+          "current": "Install downloaded ZIP",
+          "mode": "icon + short word",
+          "a11y": "Install downloaded ZIP",
+          "screen": "My addons: toolbar and counts",
+          "priority": "P1",
+          "note": "Visible word 'ZIP'. Tooltip keeps 'Choose a ZIP or drop one onto this window'."
+        }
+      ],
+      "sizes": [
+        16
+      ],
+      "priority": "P1"
+    },
+    {
+      "id": "app-update",
+      "description": "The AddonForge anvil silhouette with a short ember arrow rising from its face. Means 'AddonForge itself has a new version', never used for addon updates.",
+      "uses": [
+        {
+          "file": "ui/app.js",
+          "line": 1453,
+          "current": "A new version of AddonForge is available (v0.4.3 build 47). Please update to the latest.",
+          "mode": "icon + short word",
+          "a11y": "AddonForge update available: version 0.4.3 build 47",
+          "screen": "Banners",
+          "priority": "P2",
+          "note": "Visible: anvil icon + 'v0.4.3 b47 ready'. Buttons 'Update now' / 'Skip this one' stay words."
+        },
+        {
+          "file": "ui/index.html",
+          "line": 150,
+          "current": "Check for an AddonForge update now",
+          "mode": "icon + word (word stays)",
+          "a11y": "Check for an AddonForge update now",
+          "screen": "Settings",
+          "priority": "P3"
+        }
+      ],
+      "sizes": [
+        16,
+        20
+      ],
+      "priority": "P2"
+    },
+    {
+      "id": "backup",
+      "description": "Archive box with a small shield on its front.",
+      "uses": [
+        {
+          "file": "ui/index.html",
+          "line": 175,
+          "current": "Back up the WTF folder",
+          "mode": "icon + short word",
+          "a11y": "Back up the WTF folder",
+          "screen": "Settings",
+          "priority": "P2",
+          "note": "Visible 'Back up WTF'."
+        }
+      ],
+      "sizes": [
+        16
+      ],
+      "priority": "P2"
+    },
+    {
+      "id": "blocked",
+      "description": "Circle with a diagonal bar. 'Can't be installed automatically'.",
+      "uses": [
+        {
+          "file": "ui/app.js",
+          "line": 1372,
+          "current": "1 can't be installed automatically",
+          "mode": "icon + number",
+          "a11y": "1 can't be installed automatically",
+          "screen": "Settings",
+          "priority": "P2",
+          "note": "Per-row reason (r.why) stays words."
+        }
+      ],
+      "sizes": [
+        12,
+        14
+      ],
+      "priority": "P2"
+    },
+    {
+      "id": "catalogue",
+      "description": "Open ledger book, two pages, a ribbon bookmark hanging from the spine.",
+      "uses": [
+        {
+          "file": "ui/app.js",
+          "line": 770,
+          "current": "120 in the catalogue",
+          "mode": "icon + number",
+          "a11y": "120 addons in the catalogue",
+          "screen": "Find addons",
+          "priority": "P2",
+          "note": "Also app.js:1007."
+        },
+        {
+          "file": "ui/app.js",
+          "line": 1372,
+          "current": "5 in the list",
+          "mode": "icon + number",
+          "a11y": "5 addons in the list",
+          "screen": "Settings",
+          "priority": "P2",
+          "note": "Import-plan summary line."
+        },
+        {
+          "file": "ui/app.js",
+          "line": 1213,
+          "current": "Catalogue: 120 addons · latest from GitHub",
+          "mode": "icon + number",
+          "a11y": "Catalogue: 120 addons",
+          "screen": "Settings",
+          "priority": "P3",
+          "note": "Only the count; the source/signature explanation stays words."
+        }
+      ],
+      "sizes": [
+        14,
+        16
+      ],
+      "priority": "P2"
+    },
+    {
+      "id": "clock",
+      "description": "Circle with hands at 10 and 12. Times and ages.",
+      "uses": [
+        {
+          "file": "ui/app.js",
+          "line": 537,
+          "current": "Not checked yet / Checked at 14:05",
+          "mode": "icon + number",
+          "a11y": "Last checked at 14:05 (or: Not checked yet)",
+          "screen": "My addons: toolbar and counts",
+          "priority": "P2",
+          "note": "Visible: clock + '14:05', or clock + '—' before the first check."
+        },
+        {
+          "file": "ui/app.js",
+          "line": 740,
+          "current": "updated 3 days ago",
+          "mode": "icon + number",
+          "a11y": "Updated 3 days ago",
+          "screen": "Find addons",
+          "priority": "P2",
+          "note": "Visible: clock + '3d' / '2w' / '5mo' / '1y'."
+        },
+        {
+          "file": "ui/app.js",
+          "line": 834,
+          "current": "updated 3 days ago",
+          "mode": "icon + number",
+          "a11y": "Updated 3 days ago",
+          "screen": "Details window",
+          "priority": "P2"
+        }
+      ],
+      "sizes": [
+        12,
+        14
+      ],
+      "priority": "P2"
+    },
+    {
+      "id": "export",
+      "description": "Tray with an arrow rising out of it.",
+      "uses": [
+        {
+          "file": "ui/index.html",
+          "line": 158,
+          "current": "Export…",
+          "mode": "icon + word (word stays)",
+          "a11y": "Export addon list",
+          "screen": "Settings",
+          "priority": "P2"
+        }
+      ],
+      "sizes": [
+        16
+      ],
+      "priority": "P2"
+    },
+    {
+      "id": "external",
+      "description": "Square with an arrow leaving through the top-right corner, square open at that corner.",
+      "uses": [
+        {
+          "file": "ui/index.html",
+          "line": 237,
+          "current": "Open its page",
+          "mode": "icon + short word",
+          "a11y": "Open its page in your browser",
+          "screen": "Details window",
+          "priority": "P2",
+          "note": "Visible word 'Page'."
+        }
+      ],
+      "sizes": [
+        12,
+        14,
+        16
+      ],
+      "priority": "P2"
+    },
+    {
+      "id": "find",
+      "description": "Magnifying glass whose lens holds a small ingot. 'Find an addon', distinct from the plain search glass.",
+      "uses": [
+        {
+          "file": "ui/index.html",
+          "line": 20,
+          "current": "Find addons (tab)",
+          "mode": "icon + short word",
+          "a11y": "Find addons",
+          "screen": "Header, tabs and footer",
+          "priority": "P2"
+        }
+      ],
+      "sizes": [
+        16
+      ],
+      "priority": "P2"
+    },
+    {
+      "id": "folder",
+      "description": "Plain folder with a tab, closed.",
+      "uses": [
+        {
+          "file": "ui/index.html",
+          "line": 221,
+          "current": "Open AddOns folder (status bar)",
+          "mode": "icon only",
+          "a11y": "Open AddOns folder",
+          "screen": "Header, tabs and footer",
+          "priority": "P2",
+          "note": "Tooltip = same text."
+        },
+        {
+          "file": "ui/app.js",
+          "line": 296,
+          "current": "2 folders (sub-line when no category/author)",
+          "mode": "icon + number",
+          "a11y": "2 folders",
+          "screen": "My addons: addon rows",
+          "priority": "P3"
+        },
+        {
+          "file": "ui/app.js",
+          "line": 839,
+          "current": "Folders: A, B",
+          "mode": "icon + word (word stays)",
+          "a11y": "Folders:",
+          "screen": "Details window",
+          "priority": "P3"
+        },
+        {
+          "file": "ui/index.html",
+          "line": 139,
+          "current": "Open the AddOns folder (link)",
+          "mode": "icon + word (word stays)",
+          "a11y": "Open the AddOns folder",
+          "screen": "Settings",
+          "priority": "P3"
+        },
+        {
+          "file": "ui/index.html",
+          "line": 176,
+          "current": "Open the backups folder (link)",
+          "mode": "icon + word (word stays)",
+          "a11y": "Open the backups folder",
+          "screen": "Settings",
+          "priority": "P3"
+        }
+      ],
+      "sizes": [
+        14,
+        16
+      ],
+      "priority": "P2"
+    },
+    {
+      "id": "folder-open",
+      "description": "Open folder, front flap angled down, with three small dots inside ('choose').",
+      "uses": [
+        {
+          "file": "ui/index.html",
+          "line": 134,
+          "current": "Browse…",
+          "mode": "icon + short word",
+          "a11y": "Choose the WoW folder",
+          "screen": "Settings",
+          "priority": "P2",
+          "note": "Keep 'Browse'."
+        }
+      ],
+      "sizes": [
+        16
+      ],
+      "priority": "P2"
+    },
+    {
+      "id": "ignored",
+      "description": "Eye outline with a diagonal slash.",
+      "uses": [
+        {
+          "file": "ui/index.html",
+          "line": 53,
+          "current": "Show ignored (checkbox)",
+          "mode": "icon + short word",
+          "a11y": "Show ignored addons",
+          "screen": "My addons: toolbar and counts",
+          "priority": "P3",
+          "note": "Keep the checkbox; visible word 'Ignored'."
+        },
+        {
+          "file": "ui/app.js",
+          "line": 275,
+          "current": "ignored (flag)",
+          "mode": "icon only",
+          "a11y": "Ignored",
+          "screen": "My addons: addon rows",
+          "priority": "P2"
+        },
+        {
+          "file": "ui/app.js",
+          "line": 306,
+          "current": "Ignore / Unignore (options menu)",
+          "mode": "icon + word (word stays)",
+          "a11y": "Ignore / Unignore",
+          "screen": "My addons: addon rows",
+          "priority": "P2"
+        }
+      ],
+      "sizes": [
+        12,
+        14,
+        16
+      ],
+      "priority": "P2"
+    },
+    {
+      "id": "import",
+      "description": "Tray with an arrow descending into it from the side (curved in), to stay distinct from 'install'.",
+      "uses": [
+        {
+          "file": "ui/index.html",
+          "line": 159,
+          "current": "Import…",
+          "mode": "icon + word (word stays)",
+          "a11y": "Import addon list",
+          "screen": "Settings",
+          "priority": "P2"
+        }
+      ],
+      "sizes": [
+        16
+      ],
+      "priority": "P2"
+    },
+    {
+      "id": "key",
+      "description": "Old-fashioned bit key, bow ring at the left. 'Needs a Wago key'.",
+      "uses": [
+        {
+          "file": "ui/app.js",
+          "line": 181,
+          "current": "Needs Wago key",
+          "mode": "icon + short word",
+          "a11y": "Needs a Wago key",
+          "screen": "My addons: addon rows",
+          "priority": "P2",
+          "note": "Visible word 'Wago'."
+        },
+        {
+          "file": "ui/app.js",
+          "line": 1081,
+          "current": "(dashed chip, title 'Needs a Wago key')",
+          "mode": "icon only",
+          "a11y": "Needs a Wago key (Settings)",
+          "screen": "Starter packs",
+          "priority": "P3",
+          "note": "Adds a small key in front of the chip name; colour alone isn't enough."
+        }
+      ],
+      "sizes": [
+        12,
+        14
+      ],
+      "priority": "P2"
+    },
+    {
+      "id": "link-broken",
+      "description": "Two chain links pulled apart with a small gap and two spark ticks. 'No update source'.",
+      "uses": [
+        {
+          "file": "ui/app.js",
+          "line": 180,
+          "current": "No source",
+          "mode": "icon only",
+          "a11y": "No update source",
+          "screen": "My addons: addon rows",
+          "priority": "P2"
+        }
+      ],
+      "sizes": [
+        12,
+        14
+      ],
+      "priority": "P2"
+    },
+    {
+      "id": "link-only",
+      "description": "Single chain link with a small arrow out to the upper right. 'You can only open its page; AddonForge cannot download it'.",
+      "uses": [
+        {
+          "file": "ui/app.js",
+          "line": 179,
+          "current": "CurseForge only",
+          "mode": "icon + short word",
+          "a11y": "CurseForge only: open its page to download",
+          "screen": "My addons: addon rows",
+          "priority": "P2",
+          "note": "Visible word 'Link'."
+        },
+        {
+          "file": "ui/app.js",
+          "line": 743,
+          "current": "link only (badge)",
+          "mode": "icon + short word",
+          "a11y": "Link only: get it from its page",
+          "screen": "Find addons",
+          "priority": "P2",
+          "note": "Also app.js:933. Visible 'Link'."
+        },
+        {
+          "file": "ui/app.js",
+          "line": 1081,
+          "current": "(dashed chip, title 'Link only')",
+          "mode": "icon only",
+          "a11y": "Link only, not installable from here",
+          "screen": "Starter packs",
+          "priority": "P3"
+        }
+      ],
+      "sizes": [
+        12,
+        14,
+        16
+      ],
+      "priority": "P2"
+    },
+    {
+      "id": "needs",
+      "description": "Puzzle piece. A missing required addon (dependency).",
+      "uses": [
+        {
+          "file": "ui/app.js",
+          "line": 291,
+          "current": "Needs: X",
+          "mode": "icon + word (word stays)",
+          "a11y": "Needs another addon:",
+          "screen": "My addons: addon rows",
+          "priority": "P2",
+          "note": "Icon replaces the word 'Needs:'; addon names stay."
+        }
+      ],
+      "sizes": [
+        12,
+        14
+      ],
+      "priority": "P2"
+    },
+    {
+      "id": "not-checked",
+      "description": "Dashed hollow circle (open ring of four dashes). 'No answer yet'.",
+      "uses": [
+        {
+          "file": "ui/app.js",
+          "line": 182,
+          "current": "Not checked",
+          "mode": "icon only",
+          "a11y": "Not checked yet",
+          "screen": "My addons: addon rows",
+          "priority": "P2"
+        }
+      ],
+      "sizes": [
+        12,
+        14
+      ],
+      "priority": "P2"
+    },
+    {
+      "id": "pack",
+      "description": "Small strapped crate / satchel with a buckle line across the lid. A starter pack is a bundle you carry away.",
+      "uses": [
+        {
+          "file": "ui/index.html",
+          "line": 21,
+          "current": "Starter packs (tab)",
+          "mode": "icon + short word",
+          "a11y": "Starter packs",
+          "screen": "Header, tabs and footer",
+          "priority": "P2"
+        }
+      ],
+      "sizes": [
+        16
+      ],
+      "priority": "P2"
+    },
+    {
+      "id": "patch",
+      "description": "Small square tag/sticker with a stitched border and a rising tick: 'game patch'.",
+      "uses": [
+        {
+          "file": "ui/app.js",
+          "line": 346,
+          "current": "Patch 1.60.2: 3 of your 12 Forever addons haven't been updated for it yet.",
+          "mode": "icon + short word",
+          "a11y": "Patch 1.60.2: 3 of 12 Forever addons not updated yet",
+          "screen": "My addons: toolbar and counts",
+          "priority": "P2",
+          "note": "Only the first clause gets icon + '1.60.2 · 3 of 12'. The 'Load out of date AddOns' sentence stays words. TEST-COUPLED: test expects /Patch 1\\.60\\.2: \\d+ of your \\d+ Forever addons/."
+        }
+      ],
+      "sizes": [
+        14,
+        16
+      ],
+      "priority": "P2"
+    },
+    {
+      "id": "plug",
+      "description": "Two-prong plug, cable trailing down. Game folder connection.",
+      "uses": [
+        {
+          "file": "ui/app.js",
+          "line": 1216,
+          "current": "Game folder connected (status bar)",
+          "mode": "icon + short word",
+          "a11y": "Game folder connected",
+          "screen": "Header, tabs and footer",
+          "priority": "P2",
+          "note": "Replaces the CSS dot (style.css:285). Visible word 'Connected'. The not-connected sentence stays words."
+        }
+      ],
+      "sizes": [
+        12,
+        14
+      ],
+      "priority": "P2"
+    },
+    {
+      "id": "preview",
+      "description": "Open eye outline with a pupil.",
+      "uses": [
+        {
+          "file": "ui/index.html",
+          "line": 164,
+          "current": "Show what's in it",
+          "mode": "icon + short word",
+          "a11y": "Show what's in this share link",
+          "screen": "Settings",
+          "priority": "P2",
+          "note": "Visible 'Preview'. Nothing installs on this button, which the hint already says."
+        }
+      ],
+      "sizes": [
+        16
+      ],
+      "priority": "P2"
+    },
+    {
+      "id": "refresh",
+      "description": "Single clockwise circular arrow, head at 2 o'clock. Generic reload, used only for the catalogue.",
+      "uses": [
+        {
+          "file": "ui/index.html",
+          "line": 89,
+          "current": "Refresh catalogue",
+          "mode": "icon only",
+          "a11y": "Refresh catalogue",
+          "screen": "Find addons",
+          "priority": "P2"
+        }
+      ],
+      "sizes": [
+        16
+      ],
+      "priority": "P2"
+    },
+    {
+      "id": "reinstall",
+      "description": "Down arrow into a tray, with a circular arrow curling round the tray's left side.",
+      "uses": [
+        {
+          "file": "ui/app.js",
+          "line": 304,
+          "current": "Reinstall (options menu)",
+          "mode": "icon + word (word stays)",
+          "a11y": "Reinstall",
+          "screen": "My addons: addon rows",
+          "priority": "P2"
+        },
+        {
+          "file": "ui/app.js",
+          "line": 743,
+          "current": "Reinstall (row button)",
+          "mode": "icon only",
+          "a11y": "Reinstall <addon name>",
+          "screen": "Find addons",
+          "priority": "P2"
+        }
+      ],
+      "sizes": [
+        14,
+        16
+      ],
+      "priority": "P2"
+    },
+    {
+      "id": "remove",
+      "description": "Bin with lid and two vertical lines. Destructive: only ever drawn in --bad red next to the word.",
+      "uses": [
+        {
+          "file": "ui/app.js",
+          "line": 307,
+          "current": "Remove (options menu)",
+          "mode": "icon + word (word stays)",
+          "a11y": "Remove",
+          "screen": "My addons: addon rows",
+          "priority": "P2",
+          "note": "Destructive: word stays."
+        }
+      ],
+      "sizes": [
+        14,
+        16
+      ],
+      "priority": "P2"
+    },
+    {
+      "id": "settings-cog",
+      "description": "Six-tooth gear with chamfered (45-degree cut) teeth and a hollow hub. Forge-workshop gear, not a rounded phone cog.",
+      "uses": [
+        {
+          "file": "ui/index.html",
+          "line": 16,
+          "current": "WoW: Forever  Installation settings",
+          "mode": "icon + short word",
+          "a11y": "Installation settings",
+          "screen": "Header, tabs and footer",
+          "priority": "P2",
+          "note": "Keep 'WoW: Forever' as words; the underlined 'Installation settings' becomes a gear."
+        },
+        {
+          "file": "ui/index.html",
+          "line": 22,
+          "current": "Settings (tab)",
+          "mode": "icon + short word",
+          "a11y": "Settings",
+          "screen": "Header, tabs and footer",
+          "priority": "P2"
+        },
+        {
+          "file": "ui/index.html",
+          "line": 130,
+          "current": "Section labels: WoW install, Updates, Addon list, Backups, Report a problem, Discord, About",
+          "mode": "icon + word (word stays)",
+          "a11y": "(decorative)",
+          "screen": "Settings",
+          "priority": "P3",
+          "note": "Optional: folder, update, addon-stack, backup, attention, chat, info in front of each label."
+        }
+      ],
+      "sizes": [
+        16,
+        20
+      ],
+      "priority": "P2"
+    },
+    {
+      "id": "share",
+      "description": "Chain link with a small plus/spark: 'a link that carries your list'.",
+      "uses": [
+        {
+          "file": "ui/index.html",
+          "line": 160,
+          "current": "Copy share link",
+          "mode": "icon + short word",
+          "a11y": "Copy share link",
+          "screen": "Settings",
+          "priority": "P2",
+          "note": "Visible 'Share link'."
+        }
+      ],
+      "sizes": [
+        16
+      ],
+      "priority": "P2"
+    },
+    {
+      "id": "unpin",
+      "description": "Pushpin with a diagonal slash.",
+      "uses": [
+        {
+          "file": "ui/app.js",
+          "line": 305,
+          "current": "Allow updates (options menu)",
+          "mode": "icon + word (word stays)",
+          "a11y": "Allow updates",
+          "screen": "My addons: addon rows",
+          "priority": "P2"
+        }
+      ],
+      "sizes": [
+        14,
+        16
+      ],
+      "priority": "P2"
+    },
+    {
+      "id": "beta",
+      "description": "Small conical lab flask with a liquid line. Pre-release build.",
+      "uses": [
+        {
+          "file": "ui/app.js",
+          "line": 300,
+          "current": "beta (next to Update available)",
+          "mode": "icon only",
+          "a11y": "Pre-release (beta)",
+          "screen": "My addons: addon rows",
+          "priority": "P3"
+        }
+      ],
+      "sizes": [
+        12,
+        14
+      ],
+      "priority": "P3"
+    },
+    {
+      "id": "chat",
+      "description": "Speech bubble with a tail bottom-left. Generic community chat, not the Discord logo.",
+      "uses": [
+        {
+          "file": "ui/index.html",
+          "line": 202,
+          "current": "Join the Pocket Forge Discord",
+          "mode": "icon + word (word stays)",
+          "a11y": "Join the Pocket Forge Discord",
+          "screen": "Settings",
+          "priority": "P3",
+          "note": "Generic chat bubble, never the Discord logo."
+        }
+      ],
+      "sizes": [
+        16
+      ],
+      "priority": "P3"
+    },
+    {
+      "id": "chevron-down",
+      "description": "Down-pointing chevron for open disclosure and 'show more'.",
+      "uses": [
+        {
+          "file": "ui/index.html",
+          "line": 106,
+          "current": "Show 50 more",
+          "mode": "icon + number",
+          "a11y": "Show 50 more from CurseForge",
+          "screen": "Find addons",
+          "priority": "P3",
+          "note": "Visible: chevron + '50'."
+        }
+      ],
+      "sizes": [
+        12,
+        14
+      ],
+      "priority": "P3"
+    },
+    {
+      "id": "chevron-right",
+      "description": "Right-pointing chevron for collapsed disclosure.",
+      "uses": [
+        {
+          "file": "ui/style.css",
+          "line": 114,
+          "current": "▸ / ▾ before 'New to addons? Start here'",
+          "mode": "icon only",
+          "a11y": "(decorative; summary text is the label)",
+          "screen": "Starter packs",
+          "priority": "P3",
+          "note": "Text glyphs at style.css:114-115 become chevron-right / chevron-down."
+        }
+      ],
+      "sizes": [
+        12
+      ],
+      "priority": "P3"
+    },
+    {
+      "id": "copy",
+      "description": "Two overlapping sheets, back one offset up-left.",
+      "uses": [
+        {
+          "file": "ui/index.html",
+          "line": 190,
+          "current": "Copy diagnostics",
+          "mode": "icon + short word",
+          "a11y": "Copy diagnostics",
+          "screen": "Settings",
+          "priority": "P3",
+          "note": "Visible 'Diagnostics'."
+        }
+      ],
+      "sizes": [
+        16
+      ],
+      "priority": "P3"
+    },
+    {
+      "id": "detect",
+      "description": "Hard-drive box (rounded rectangle with a status dot) with a small magnifier overlapping its corner.",
+      "uses": [
+        {
+          "file": "ui/index.html",
+          "line": 135,
+          "current": "Detect",
+          "mode": "icon + word (word stays)",
+          "a11y": "Detect WoW installations",
+          "screen": "Settings",
+          "priority": "P3"
+        }
+      ],
+      "sizes": [
+        16
+      ],
+      "priority": "P3"
+    },
+    {
+      "id": "filter",
+      "description": "Funnel.",
+      "uses": [
+        {
+          "file": "ui/index.html",
+          "line": 72,
+          "current": "Type (label)",
+          "mode": "icon only",
+          "a11y": "Addon type",
+          "screen": "Find addons",
+          "priority": "P3",
+          "note": "The select already has aria-label 'Addon type'; the option texts stay words."
+        }
+      ],
+      "sizes": [
+        14
+      ],
+      "priority": "P3"
+    },
+    {
+      "id": "heart",
+      "description": "Simple heart outline.",
+      "uses": [
+        {
+          "file": "ui/index.html",
+          "line": 214,
+          "current": "Support the dev (About link)",
+          "mode": "icon + word (word stays)",
+          "a11y": "Support the dev on Ko-fi",
+          "screen": "Settings",
+          "priority": "P3",
+          "note": "Money link: word stays."
+        }
+      ],
+      "sizes": [
+        12,
+        14
+      ],
+      "priority": "P3"
+    },
+    {
+      "id": "info",
+      "description": "Circle with a lower-case i.",
+      "uses": [
+        {
+          "file": "ui/index.html",
+          "line": 57,
+          "current": "ForeverSVFix is set up on this install…",
+          "mode": "icon + word (word stays)",
+          "a11y": "(decorative)",
+          "screen": "My addons: toolbar and counts",
+          "priority": "P3",
+          "note": "Leading icon only; the instruction must stay words."
+        }
+      ],
+      "sizes": [
+        14,
+        16
+      ],
+      "priority": "P3"
+    },
+    {
+      "id": "log-file",
+      "description": "Sheet with folded corner and three text lines.",
+      "uses": [
+        {
+          "file": "ui/index.html",
+          "line": 191,
+          "current": "Open the log file (link)",
+          "mode": "icon + word (word stays)",
+          "a11y": "Open the log file",
+          "screen": "Settings",
+          "priority": "P3"
+        }
+      ],
+      "sizes": [
+        14,
+        16
+      ],
+      "priority": "P3"
+    },
+    {
+      "id": "mail",
+      "description": "Envelope with V flap.",
+      "uses": [
+        {
+          "file": "ui/index.html",
+          "line": 189,
+          "current": "Email",
+          "mode": "icon + word (word stays)",
+          "a11y": "Email a problem report",
+          "screen": "Settings",
+          "priority": "P3",
+          "note": "Sends a report off the PC: word stays."
+        }
+      ],
+      "sizes": [
+        16
+      ],
+      "priority": "P3"
+    },
+    {
+      "id": "search",
+      "description": "Plain magnifying glass, handle down-right. Replaces the data-URI glass in the search inputs.",
+      "uses": [
+        {
+          "file": "ui/style.css",
+          "line": 253,
+          "current": "Magnifier drawn as an inline data-URI in CSS",
+          "mode": "icon only",
+          "a11y": "(decorative; the inputs already have aria-label)",
+          "screen": "My addons: toolbar and counts",
+          "priority": "P3",
+          "note": "Swap the data-URI for the set's search glyph so it matches."
+        }
+      ],
+      "sizes": [
+        16
+      ],
+      "priority": "P3"
+    },
+    {
+      "id": "skip",
+      "description": "Two right chevrons and a bar (skip forward).",
+      "uses": [
+        {
+          "file": "ui/app.js",
+          "line": 588,
+          "current": "N skipped (Update all summary)",
+          "mode": "icon + number",
+          "a11y": "N skipped",
+          "screen": "Toasts",
+          "priority": "P3",
+          "note": "Part of the row above."
+        }
+      ],
+      "sizes": [
+        12,
+        14
+      ],
+      "priority": "P3"
+    },
+    {
+      "id": "sort",
+      "description": "Three horizontal lines of decreasing length.",
+      "uses": [
+        {
+          "file": "ui/index.html",
+          "line": 74,
+          "current": "Sort (label)",
+          "mode": "icon only",
+          "a11y": "Sort catalogue",
+          "screen": "Find addons",
+          "priority": "P3",
+          "note": "Select already labelled; options stay words."
+        }
+      ],
+      "sizes": [
+        14
+      ],
+      "priority": "P3"
+    },
+    {
+      "id": "sort-asc",
+      "description": "Small up chevron (caret).",
+      "uses": [
+        {
+          "file": "ui/style.css",
+          "line": 311,
+          "current": "\" ↑\" after an active column heading",
+          "mode": "icon only",
+          "a11y": "(heading aria-label already says the direction)",
+          "screen": "My addons: toolbar and counts",
+          "priority": "P3",
+          "note": "Same for Find addons headings."
+        }
+      ],
+      "sizes": [
+        10,
+        12
+      ],
+      "priority": "P3"
+    },
+    {
+      "id": "sort-desc",
+      "description": "Small down chevron (caret).",
+      "uses": [
+        {
+          "file": "ui/style.css",
+          "line": 312,
+          "current": "\" ↓\" after an active column heading",
+          "mode": "icon only",
+          "a11y": "(heading aria-label already says the direction)",
+          "screen": "My addons: toolbar and counts",
+          "priority": "P3"
+        }
+      ],
+      "sizes": [
+        10,
+        12
+      ],
+      "priority": "P3"
+    }
+  ],
+  "keepAsWords": [
+    {
+      "what": "Every confirm dialog: Remove, Move to Recycle Bin, Install anyway, Continue, Cancel, OK (app.js:94-119, 429-430, 472, 578, 1044, 1155, 1186, 1508, 1593)",
+      "why": "Destructive or consent decisions. The button must say exactly what happens."
+    },
+    {
+      "what": "The ZIP preview list and wrong-game warning (app.js:1498-1529)",
+      "why": "Safety confirmation before files are written; 'replace installed folder' vs 'install new folder' must be read, not decoded."
+    },
+    {
+      "what": "Report on GitHub and Email (index.html:188-189) and the report hint text",
+      "why": "They send a report off the PC. Consent text, so words (an icon may sit in front)."
+    },
+    {
+      "what": "Support the dev (index.html:214)",
+      "why": "A money link. Words stay; the heart is optional decoration."
+    },
+    {
+      "what": "Source names: GitHub, CurseForge, WoWInterface, TukUI, Wago (source column, src picker, detail meta, hints)",
+      "why": "They are other companies' trademarks. Drawing their logos needs permission and their brand rules; words are also clearer than five lookalike marks."
+    },
+    {
+      "what": "Error notes and explainError text, the wrong-edition note, patch 'Load out of date AddOns' sentence, ForeverSVFix note, live-folder banner",
+      "why": "They explain what went wrong and what to do. An icon can lead, the sentence stays."
+    },
+    {
+      "what": "Self-update banner buttons 'Update now' and 'Skip this one' (index.html:28-29)",
+      "why": "Update now restarts the app and Skip is a lasting choice for that version; both need plain words."
+    },
+    {
+      "what": "Filter and sort dropdown options (index.html:42, 73, 75-86)",
+      "why": "Native <select> options can't show SVG, and 'Needs attention' / 'Not updated for this patch' aren't guessable as icons."
+    },
+    {
+      "what": "Column headings Addon, Source, Status, Category",
+      "why": "Headings are labels for screen readers and sorting; only 'Downloads' becomes an icon."
+    },
+    {
+      "what": "Tab names, the 'New to addons? Start here' guide, settings hints, About/privacy paragraphs, empty-state messages",
+      "why": "First-run explanations and privacy promises. Tabs get icon + word, never icon only."
+    },
+    {
+      "what": "'Save' on the install path and 'Install' on catalogue rows",
+      "why": "Commit actions a new user must recognise on first sight. Icons sit in front, words stay."
+    },
+    {
+      "what": "Addon names, version strings, folder names, the app version line",
+      "why": "Data, not labels."
+    },
+    {
+      "what": "The 'Not for Forever' / 'No Forever' word next to its icon",
+      "why": "The infinity loop isn't self-explanatory to a newcomer, and the warning matters (addons may error)."
+    }
+  ]
+}

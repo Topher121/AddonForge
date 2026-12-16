@@ -318,3 +318,34 @@ select:focus-visible { outline:1px solid var(--accent); outline-offset:2px; }
 .zip-warning { border: 1px solid var(--warn); border-radius: 6px; padding: 8px 12px; margin-bottom: 10px; color: var(--warn); }
 .zip-warning p { margin: 4px 0; }
 .zip-warning ul { margin: 4px 0 4px 18px; }
+
+/* Forge glyphs inherit the ledger's brass and semantic status colours. */
+.glyph {
+  width:16px; height:16px; vertical-align:middle; pointer-events:none;
+  fill:none; stroke:currentColor; stroke-width:2; stroke-linejoin:bevel;
+}
+.metric, .mark-label, .glyph-button, .more-actions summary {
+  display:inline-flex; align-items:center; justify-content:center; gap:6px;
+}
+.strip { flex-wrap:wrap; }
+.metric .glyph { color:var(--accent-2); }
+.attention-count .glyph { color:var(--warn); }
+.badge.stamped::before { content:none; }
+.badge.stamped { vertical-align:middle; }
+.mark-label { gap:4px; }
+.c-status .mark-label { white-space:normal; }
+.c-status .glyph { flex:none; }
+.glyph-button, .more-actions summary, #btn-update-all { min-height:44px; min-width:44px; }
+.glyph-button .glyph, .more-actions .glyph { width:20px; height:20px; }
+.c-act .btn.small.glyph-button { min-width:44px; padding:0 7px; }
+.glyph-button:focus-visible, .more-actions summary:focus-visible { outline:2px solid var(--accent-2); outline-offset:2px; }
+.top { height:46px; }
+.game-settings { flex-direction:row-reverse; }
+.game-settings .glyph { color:var(--accent-2); }
+#installed-list .item, #browse-list .item { padding-block:6px; }
+.installed-toolbar input[type=search] { flex:1 1 150px; min-width:135px; }
+.installed-toolbar .grow { display:none; }
+@media (max-width:860px) {
+  .installed-toolbar { gap:6px; }
+  .installed-toolbar .btn { padding-inline:7px; }
+}
