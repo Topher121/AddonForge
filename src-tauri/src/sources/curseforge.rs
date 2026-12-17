@@ -690,7 +690,25 @@ pub fn changelog_text(html: &str) -> String {
         rest = &rest[start + len + 1..];
     }
     out.push_str(rest);
-    decode_entities(&out)
+    // Every block tag adds a line break, so "</p>\n<p>" or "</li><li>" left
+    // runs of empty lines. Keep at most one blank line, none before a list
+    // item, and none at either end.
+    let mut tidy: Vec<&str> = Vec::new();
+    let decoded = decode_entities(&out);
+    for line in decoded.lines().map(str::trim_end) {
+        let blank = line.trim().is_empty();
+        if blank && tidy.last().is_none_or(|l| l.trim().is_empty()) {
+            continue;
+        }
+        if line.trim_start().starts_with("- ") && tidy.last().is_some_and(|l| l.trim().is_empty()) {
+            tidy.pop();
+        }
+        tidy.push(line);
+    }
+    while tidy.last().is_some_and(|l| l.trim().is_empty()) {
+        tidy.pop();
+    }
+    tidy.join("\n")
 }
 
 fn decode_entities(s: &str) -> String {
@@ -761,7 +779,12 @@ mod tests {
         assert!(text.contains("a\nb"));
         assert!(text.contains("&bogus; & done"));
         // An unclosed tag just ends the text instead of looping or panicking.
-        assert_eq!(changelog_text("ok <b"), "ok ");
+        assert_eq!(changelog_text("ok <b"), "ok");
+        // No runs of blank lines: one at most between paragraphs, none in lists.
+        assert_eq!(
+            changelog_text("<p>One</p>\n\n<p>Two</p><ul>\n<li>a</li>\n<li>b</li>\n</ul><p></p><p></p>"),
+            "One\n\nTwo\n- a\n- b"
+        );
         assert_eq!(changelog_text("caf\u{e9} &#233;"), "caf\u{e9} \u{e9}");
     }
 
