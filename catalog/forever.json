@@ -1,6 +1,6 @@
 {
   "flavor": "forever",
-  "updated": "2026-12-06",
+  "updated": "2026-12-17",
   "note": "AddonForge catalogue for WoW: Forever (interface 16001). This is a pointer list, not a host: each entry says where the author publishes releases and AddonForge downloads straight from there. Add an addon by pull request. Fields: id, name, desc, category, github (owner/repo with GitHub Releases), wago (Wago Addons id, needs the user's own key), wowi (WoWInterface id), tukui (slug), curse (CurseForge id, link-out only), asset_hint (substring that picks the right zip when a release has several and no release.json), folders (top-level AddOns folders the zip installs), url, forever (true = author ships a Forever build; false = not yet). Entries with no github/wago/wowi/tukui are link-only so people know where the addon lives. Optional per-entry fields: notice (short amber line on the installed row), added (YYYY-MM-DD, when the entry was listed). Top-level: bundles (starter packs). curse_locked: true marks an author who has switched off third-party downloads on CurseForge (the curse id is then a link only).",
   "addons": [
     {
@@ -1183,14 +1183,14 @@
     {
       "id": "twitch-emotes-forever",
       "name": "Twitch Emotes (WoW Forever)",
-      "desc": "Twitch emotes in chat. Very big download (190 MB).",
+      "desc": "Twitch emotes in chat. Too big for AddonForge to install (1.3 GB unpacked): download it from its GitHub page.",
       "category": "Chat",
-      "github": "TheMizeGuy/WowForeverTwitchEmotes",
-      "asset_hint": ".zip",
       "folders": [
         "TwitchEmotes"
       ],
-      "forever": true
+      "forever": true,
+      "url": "https://github.com/TheMizeGuy/WowForeverTwitchEmotes/releases/latest",
+      "notice": "Too big for AddonForge to update (1.3 GB unpacked). Get new versions from its GitHub page."
     },
     {
       "id": "texture-atlas-viewer",
@@ -1348,14 +1348,15 @@
     {
       "id": "questie",
       "name": "Questie",
-      "desc": "Quest helper with official WoW: Forever support. The GitHub bundle includes QuestieDB.",
+      "desc": "Quest helper with official WoW: Forever support. The GitHub bundle includes QuestieDB and QuestieTrace.",
       "category": "Quests",
       "github": "Questie/Questie",
       "wago": "qv634BKb",
       "curse": 334372,
       "folders": [
         "Questie",
-        "QuestieDB"
+        "QuestieDB",
+        "QuestieTrace"
       ],
       "url": "https://github.com/Questie/Questie",
       "forever": true,
@@ -1549,20 +1550,6 @@
         "NorthernSkyRaidTools_UI"
       ],
       "url": "https://github.com/Reloe/NorthernSkyRaidTools",
-      "forever": true,
-      "added": "2026-11-07"
-    },
-    {
-      "id": "questie-trace",
-      "name": "QuestieTrace",
-      "desc": "Collects quest data as you play to improve Questie's database.",
-      "category": "Quests",
-      "github": "Questie/QuestieTrace",
-      "curse": 1695789,
-      "folders": [
-        "QuestieTrace"
-      ],
-      "url": "https://github.com/Questie/QuestieTrace",
       "forever": true,
       "added": "2026-11-07"
     },
