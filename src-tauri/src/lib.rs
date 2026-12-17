@@ -657,6 +657,26 @@ fn protected_package_folders(st: &AppState, packages: &[Package], key: &str) -> 
     protected
 }
 
+/// A catalogue entry can be folded into another one (questie-trace became part
+/// of Questie on 2026-12-17, because Questie's bundle ships QuestieTrace).
+/// Folders still recorded under the removed entry's `cat:` key would block the
+/// new owner's install forever, so the entry that now lists the folder may take
+/// it over. Only stale `cat:` keys give way: a live catalogue entry, a
+/// CurseForge/GitHub/WoWI install or an unmanaged folder stays protected.
+fn release_retired_entry_folders(protected: &mut HashMap<String, String>, cat: &Catalog, entry: Option<&CatalogEntry>) {
+    let Some(entry) = entry else { return };
+    for folder in &entry.folders {
+        let lower = folder.to_ascii_lowercase();
+        let retired = protected.get(&lower).and_then(|owner| owner.strip_prefix("cat:"))
+            .is_some_and(|id| id != entry.id && !cat.addons.iter().any(|e| e.id == id));
+        if retired {
+            if let Some(owner) = protected.remove(&lower) {
+                logi!("{folder} moves from retired {owner} to cat:{}", entry.id);
+            }
+        }
+    }
+}
+
 fn record_install(st: &mut AppState, key: &str, rec: &Installed) {
     let folders: HashSet<String> = rec.folders.iter().map(|f| f.to_ascii_lowercase()).collect();
     // Successful placement transfers any stale claims to the new owner.
@@ -1387,7 +1407,7 @@ async fn install_reporting(
             .map_err(err)?
     };
     let fresh = state::AppState::load();
-    let protected = if entry.map(|e| e.group_required_dependencies).unwrap_or(false) {
+    let mut protected = if entry.map(|e| e.group_required_dependencies).unwrap_or(false) {
         let scan_path = install.clone();
         let folders = tokio::task::spawn_blocking(move || wow::scan_addons(Path::new(&scan_path)))
             .await
@@ -1397,6 +1417,7 @@ async fn install_reporting(
     } else {
         protected_package_folders(&fresh, &[], key)
     };
+    release_retired_entry_folders(&mut protected, &cat, entry);
     let addons2 = addons.clone();
     let placed = tokio::task::spawn_blocking(move || install::place_locked(&zip, &addons2, &protected))
         .await
@@ -3446,6 +3467,37 @@ mod tests {
         assert_eq!(pkgs[0].folders, vec![
             "EllesmereUI", "EllesmereUIActionBars", "EllesmereUILocales", "EllesmereUIOptions",
         ]);
+    }
+
+    #[test]
+    fn retired_catalogue_entry_hands_its_folder_to_the_new_owner() {
+        let catalog: Catalog = serde_json::from_str(r#"{"addons":[
+            {"id":"questie","name":"Questie","github":"Questie/Questie",
+             "folders":["Questie","QuestieDB","QuestieTrace","LiveShared"]},
+            {"id":"live-entry","name":"Live","github":"a/live","folders":["LiveShared"]}
+        ]}"#).unwrap();
+        let mut st = AppState::default();
+        let rec = |folders: &[&str]| Installed {
+            source: "github".into(), source_id: "x/y".into(), version: "1".into(),
+            folders: folders.iter().map(|f| f.to_string()).collect(), installed_at: 0,
+        };
+        // questie-trace was removed from the catalogue; its record remains.
+        st.installed.insert("cat:questie-trace".into(), rec(&["QuestieTrace"]));
+        st.installed.insert("curse:1".into(), rec(&["QuestieDB"]));
+        st.installed.insert("cat:live-entry".into(), rec(&["LiveShared"]));
+        let mut protected = protected_package_folders(&st, &[], "cat:questie");
+        let questie = catalog.addons.iter().find(|e| e.id == "questie");
+        release_retired_entry_folders(&mut protected, &catalog, questie);
+        assert!(!protected.contains_key("questietrace"), "the retired entry gives way");
+        assert_eq!(protected.get("questiedb").map(String::as_str), Some("curse:1"), "a CurseForge install stays protected");
+        assert_eq!(protected.get("liveshared").map(String::as_str), Some("cat:live-entry"), "a live entry stays protected");
+        // Nothing is released for an install that has no catalogue entry.
+        let mut other = protected_package_folders(&st, &[], "github:x/y");
+        release_retired_entry_folders(&mut other, &catalog, None);
+        assert!(other.contains_key("questietrace"));
+        // Once Questie is placed, its record takes the folder and the stale one goes.
+        record_install(&mut st, "cat:questie", &rec(&["Questie", "QuestieDB", "QuestieTrace"]));
+        assert!(!st.installed.contains_key("cat:questie-trace"));
     }
 
     #[test]
