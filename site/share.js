@@ -92,7 +92,8 @@
     if (!src) return null;
     var id = String(src.id == null ? "" : src.id);
     switch (src.kind) {
-      case "github": return GH.test(id) ? { label: "GitHub", url: "https://github.com/" + id } : null;
+      case "github": return GH.test(id) && id.split("/").every(function (part) { return part !== "." && part !== ".."; })
+        ? { label: "GitHub", url: "https://github.com/" + id } : null;
       case "curse": return NUM.test(id) ? { label: "CurseForge", url: "https://www.curseforge.com/projects/" + id } : null;
       case "wowi": return NUM.test(id) ? { label: "WoWInterface", url: "https://www.wowinterface.com/downloads/info" + id } : null;
       case "tukui": return SLUG.test(id) ? { label: "TukUI", url: "https://www.tukui.org/download.php?ui=" + encodeURIComponent(id) } : null;

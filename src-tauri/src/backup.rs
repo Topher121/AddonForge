@@ -99,7 +99,9 @@ mod tests {
             fs::create_dir_all(&outside).unwrap();
             fs::write(outside.join("secret.txt"), "no").unwrap();
             // A junction inside WTF (what ForeverSVFix-style tools create). Needs no privilege.
+            use std::os::windows::process::CommandExt;
             let _ = std::process::Command::new("cmd")
+                .creation_flags(0x08000000)
                 .args(["/c", "mklink", "/J", &src.join("Link").to_string_lossy(), &outside.to_string_lossy()])
                 .output();
         }

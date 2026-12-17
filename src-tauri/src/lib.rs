@@ -2018,9 +2018,22 @@ struct ImportRow {
 
 #[tauri::command]
 async fn import_list(app: State<'_, Shared>, path: String) -> Result<Vec<ImportRow>, String> {
-    let bytes = std::fs::read(&path).map_err(err)?;
-    let file: ExportFile = serde_json::from_slice(&bytes).map_err(|e| format!("not an AddonForge list: {e}"))?;
+    let file = read_import(std::fs::File::open(&path).map_err(err)?)?;
     import_plan(&app, file).await
+}
+
+fn read_import(reader: impl std::io::Read) -> Result<ExportFile, String> {
+    use std::io::Read;
+    let mut bytes = Vec::new();
+    reader.take(SHARE_MAX_JSON + 1).read_to_end(&mut bytes).map_err(err)?;
+    if bytes.len() as u64 > SHARE_MAX_JSON {
+        return Err("That addon list is too big (maximum 512 KB)".into());
+    }
+    let file: ExportFile = serde_json::from_slice(&bytes).map_err(|e| format!("not an AddonForge list: {e}"))?;
+    if file.addons.len() > SHARE_MAX_ADDONS {
+        return Err("That addon list contains too many addons (maximum 500)".into());
+    }
+    Ok(file)
 }
 
 /// What an imported list would do: which addons are already here, which can be
@@ -2947,6 +2960,38 @@ mod tests {
 
     fn grouped_folder(name: &str, deps: &[&str], group: &str) -> AddonFolder {
         AddonFolder { group: Some(group.into()), ..folder(name, deps, None) }
+    }
+
+    #[test]
+    fn file_import_is_bounded_and_rejects_malformed_json() {
+        let valid = br#"{"addonforge":1,"flavor":"forever","exported":0,"addons":[]}"#;
+        assert!(read_import(&valid[..]).unwrap().addons.is_empty());
+        assert!(read_import(&b"not json"[..]).is_err());
+        let oversized = vec![b' '; SHARE_MAX_JSON as usize + 1];
+        assert!(read_import(&oversized[..]).unwrap_err().contains("too big"));
+        let mut file = read_import(&valid[..]).unwrap();
+        file.addons = (0..=SHARE_MAX_ADDONS).map(|_| ExportItem {
+            name: "Example".into(), key: "github:author/Example".into(),
+            source: Some(Source::Github("author/Example".into())),
+            version: None, folders: Vec::new(),
+        }).collect();
+        let json = serde_json::to_vec(&file).unwrap();
+        assert!(read_import(&json[..]).unwrap_err().contains("too many"));
+    }
+
+    #[test]
+    fn required_dependency_grouping_is_independent_of_scan_order() {
+        let mut folders = dependency_folders();
+        let first = build_packages(&AppState::default(), &dependency_catalog(), &folders);
+        folders.reverse();
+        let second = build_packages(&AppState::default(), &dependency_catalog(), &folders);
+        assert_eq!(first.len(), 1);
+        assert_eq!(second.len(), 1);
+        let mut a = first[0].folders.clone();
+        let mut b = second[0].folders.clone();
+        a.sort(); b.sort();
+        assert_eq!(a, b);
+        assert_eq!(first[0].key, second[0].key);
     }
 
     fn dependency_catalog() -> Catalog {

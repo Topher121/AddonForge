@@ -29,5 +29,15 @@ const assert = require("assert");
   await assert.rejects(s.decode(bomb), /too big/);
   await assert.rejects(s.decode(mk({ addons: Array(501).fill({ name: "x", key: "y" }) })), /too many/);
   await assert.rejects(s.decode(mk({ nope: 1 })), /damaged/);
+  // Untrusted source ids must never become executable or off-site links.
+  for (const kind of ["github", "curse", "wowi", "tukui", "wago"]) {
+    for (const id of ["javascript:alert(1)", "https://evil.example/x", "../escape", "x?next=evil", "x#fragment"]) {
+      assert.equal(s.sourceLink({ kind, id }), null, `${kind}: ${id}`);
+    }
+  }
+  const untrusted = await s.decode(mk({ addons: [null, { name: "x".repeat(1000), key: "y".repeat(1000) }] }));
+  assert.equal(untrusted.addons[0].name, "");
+  assert.equal(untrusted.addons[1].name.length, 80);
+  assert.equal(untrusted.addons[1].key.length, 200);
   console.log("share.js: all checks passed");
 })().catch(e => { console.error(e); process.exit(1); });

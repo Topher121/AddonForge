@@ -185,7 +185,9 @@ mod tests {
         fs::write(saved.join("HealBot.lua"), "the user's settings").unwrap();
         fs::write(addon.join("HealBot.toc"), "## Version: 1\n").unwrap();
         let link = addon.join("sub").join("ForeverSVFixData");
+        use std::os::windows::process::CommandExt;
         let made = std::process::Command::new("cmd")
+            .creation_flags(0x08000000)
             .args(["/c", "mklink", "/J", &link.to_string_lossy(), &saved.to_string_lossy()])
             .output()
             .unwrap();

@@ -155,7 +155,7 @@ pub fn parse_github_repo(input: &str) -> Option<String> {
     let ok = |p: &str| {
         !p.is_empty() && p != "." && p != ".." && p.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
     };
-    let (owner, repo) = (parts[0], parts[1].trim_end_matches(".git"));
+    let (owner, repo) = (parts[0], parts[1].strip_suffix(".git").unwrap_or(parts[1]));
     if ok(owner) && ok(repo) {
         Some(format!("{owner}/{repo}"))
     } else {
@@ -217,6 +217,22 @@ mod tests {
         assert!(checked_source(Source::Wago("abc".into())).is_err());
         assert!(checked_source(Source::Wowi(1)).is_ok());
         assert!(checked_source(Source::Curse(1)).is_ok());
+    }
+
+    #[test]
+    fn github_suffix_is_removed_only_once() {
+        assert_eq!(parse_github_repo("author/project.git.git").as_deref(), Some("author/project.git"));
+        assert!(checked_source(Source::Github("author/project.git.git".into())).is_err());
+        assert!(checked_source(Source::Github("author/project".into())).is_ok());
+    }
+
+    #[test]
+    fn version_matching_keeps_channels_and_boundaries_distinct() {
+        for (a, b) in [("1.2", "Addon-11.2"), ("1.2", "Addon-1.2-beta"), ("", ""), ("1.2.0", "1.2")] {
+            assert!(!same_version(a, b), "{a} / {b}");
+            assert!(!same_version(b, a), "{b} / {a}");
+        }
+        assert!(same_version(" V1.2.3 ", "Addon_v1.2.3.ZIP"));
     }
 
     #[test]

@@ -130,6 +130,11 @@ fn extract_limited(archive: &mut zip::ZipArchive<fs::File>, dest: &Path) -> anyh
     let mut total: u64 = 0;
     for i in 0..archive.len() {
         let mut entry = archive.by_index(i)?;
+        // Manual extraction writes links as regular files, losing the mode
+        // information before safety_scan can reject them.
+        if entry.unix_mode().is_some_and(|mode| mode & 0o170000 == 0o120000) {
+            anyhow::bail!("archive contains a symbolic link");
+        }
         let rel = entry.enclosed_name().ok_or_else(|| anyhow!("unsafe path in archive"))?;
         let out = dest.join(rel);
         if entry.is_dir() {
@@ -311,17 +316,22 @@ pub fn safety_scan(root: &Path) -> anyhow::Result<ScanReport> {
                     rel(root, &p)
                 );
             }
-            // Windows and macOS also run by "magic": check the first bytes of anything
-            // unusual, skippable scripts included (a .py that is really an exe is a program).
+            // Windows and macOS also run by "magic": check every file's first
+            // bytes, including familiar addon extensions and helper scripts.
             let mut script = skippable;
-            if !matches!(ext, "lua" | "xml" | "toc" | "tga" | "blp" | "png" | "jpg" | "jpeg" | "gif" | "ttf" | "otf" | "mp3" | "ogg" | "wav" | "txt" | "md" | "json" | "html" | "css" | "csv") {
+            {
                 // Fail closed: a file we can't read (e.g. mode 0o111) can't be vetted.
                 let unreadable = || anyhow!("SAFETY: refused, cannot inspect {}", rel(root, &p));
                 let mut f = fs::File::open(&p).map_err(|_| unreadable())?;
                 let mut head = [0u8; 4];
                 use std::io::Read;
                 let n = f.read(&mut head).map_err(|_| unreadable())?;
-                if n >= 2 && &head[..2] == b"MZ" {
+                // Plain-text addon files can legitimately start with the letters
+                // "MZ" (a Lua global such as MZQuests). A real program's header
+                // has a control or high byte right after it; text never does.
+                let text_file = matches!(ext, "lua" | "xml" | "toc" | "txt" | "md" | "json" | "html" | "css" | "csv");
+                let binary_after = head[2..n.max(2)].iter().any(|&b| !(b.is_ascii_graphic() || b == b' ' || b == b'\t' || b == b'\r' || b == b'\n'));
+                if n >= 2 && &head[..2] == b"MZ" && (!text_file || binary_after) {
                     anyhow::bail!("SAFETY: refused, {} is a Windows executable in disguise", rel(root, &p));
                 }
                 // Mach-O 32/64-bit (both byte orders) and universal (32/64-bit) binaries.
@@ -418,16 +428,20 @@ pub fn place_locked(
             .map(|entry| entry.map(|e| e.file_name().to_string_lossy().to_ascii_lowercase()))
             .collect::<std::io::Result<_>>()?;
         // Resolve every final target before moving any installed folder aside.
+        let mut targets = HashSet::new();
         let sources: Vec<(PathBuf, String)> = addon_dirs(&extract_dir)?
             .into_iter()
             .map(|src| {
                 let original = src.file_name().ok_or_else(|| anyhow!("bad folder name"))?
                     .to_string_lossy().to_string();
                 let name = canonical_name(&src).unwrap_or(original);
-                if name.starts_with('.') || name.contains("..") {
+                if name.starts_with('.') || name.contains("..") || name.contains(['/', '\\', ':']) {
                     anyhow::bail!("refusing suspicious folder name {name}");
                 }
                 let lower = name.to_ascii_lowercase();
+                if !targets.insert(lower.clone()) {
+                    anyhow::bail!("ZIP has duplicate addon folder names: {name}");
+                }
                 if on_disk.contains(&lower) {
                     if let Some(owner) = protected_folders.get(&lower) {
                         anyhow::bail!("cannot replace addon folder {name}: it belongs to {owner}");
@@ -775,6 +789,23 @@ mod tests {
     }
 
     #[test]
+    fn duplicate_canonical_targets_leave_existing_addons_untouched() {
+        let root = std::env::temp_dir().join(format!("af-duplicate-{}", unique()));
+        let addons = root.join("AddOns");
+        fs::create_dir_all(addons.join("Core")).unwrap();
+        fs::write(addons.join("Core/keep.lua"), "original").unwrap();
+        let zip = addon_zip(&root, &[
+            ("Bundle/Core-1/Core.toc", "## Version: 1\n"),
+            ("Bundle/Core-2/Core.toc", "## Version: 2\n"),
+        ]);
+        let error = place(&zip, &addons, &HashMap::new()).unwrap_err().to_string();
+        assert!(error.contains("duplicate"), "{error}");
+        assert_eq!(fs::read_to_string(addons.join("Core/keep.lua")).unwrap(), "original");
+        assert!(!addons.join("Core/Core.toc").exists());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn addon_folders_are_installed_under_canonical_names() {
         let root = std::env::temp_dir().join(format!("af-folders-{}", unique()));
         let addons = root.join("AddOns");
@@ -812,7 +843,9 @@ mod tests {
         let addon = root.join("AddOns").join("Addon");
         fs::create_dir_all(&addon).unwrap();
         let link = addon.join("ForeverSVFixData");
+        use std::os::windows::process::CommandExt;
         let made = std::process::Command::new("cmd")
+            .creation_flags(0x08000000)
             .args(["/c", "mklink", "/J", &link.to_string_lossy(), &saved.to_string_lossy()])
             .output()
             .unwrap();
@@ -840,6 +873,29 @@ mod tests {
         fs::write(addon.join("README"), b"MZ\x90\x00").unwrap();
         assert!(safety_scan(&root).is_err());
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn safety_scan_checks_magic_for_addon_extensions() {
+        let root = std::env::temp_dir().join(format!("af-magic-{}", unique()));
+        fs::create_dir_all(&root).unwrap();
+        for ext in ["lua", "xml", "toc", "png", "blp", "txt", "json"] {
+            let file = root.join(format!("payload.{ext}"));
+            for bytes in [&b"MZ\x90\0"[..], &[0xCF, 0xFA, 0xED, 0xFE][..]] {
+                fs::write(&file, bytes).unwrap();
+                let err = safety_scan(&root).unwrap_err().to_string();
+                assert!(err.contains("executable in disguise"), "{ext}: {err}");
+            }
+            fs::remove_file(file).unwrap();
+        }
+        // Borland-style "MZP\0" is still a program; Lua that starts with the
+        // letters MZ is not.
+        fs::write(root.join("payload.lua"), b"MZP\0").unwrap();
+        assert!(safety_scan(&root).unwrap_err().to_string().contains("executable in disguise"));
+        fs::write(root.join("payload.lua"), "MZQuests = {}\n").unwrap();
+        fs::write(root.join("notes.txt"), "MZ").unwrap();
+        assert!(safety_scan(&root).is_ok(), "text starting with MZ is fine");
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -1045,6 +1101,24 @@ mod recovery_tests {
         fs::create_dir_all(&out).unwrap();
         assert!(extract_limited(&mut archive, &out).is_err());
         assert!(!dir.join("escape.txt").exists());
+    }
+
+    #[test]
+    fn extraction_refuses_archive_symlinks_before_writing() {
+        let dir = scratch("zip-link");
+        let zip_path = dir.join("link.zip");
+        {
+            let mut writer = zip::ZipWriter::new(fs::File::create(&zip_path).unwrap());
+            writer.add_symlink("Addon/link.lua", "../../outside", zip::write::SimpleFileOptions::default()).unwrap();
+            writer.finish().unwrap();
+        }
+        let mut archive = zip::ZipArchive::new(fs::File::open(zip_path).unwrap()).unwrap();
+        let out = dir.join("out");
+        fs::create_dir_all(&out).unwrap();
+        let error = extract_limited(&mut archive, &out).unwrap_err().to_string();
+        assert!(error.contains("symbolic link"), "{error}");
+        assert!(!out.join("Addon/link.lua").exists());
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
