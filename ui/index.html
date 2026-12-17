@@ -47,8 +47,10 @@
       <button id="btn-update-all" class="btn primary" disabled>Update all</button>
     </div>
     <div class="strip">
-      <span><b id="stat-total">0</b> <span id="stat-total-word">addons</span> · <b id="stat-updates">0</b> <span id="stat-updates-word">updates</span> available<span id="stat-curse-wrap" class="hidden"> · <b id="stat-curse">0</b> on CurseForge</span></span>
-      <span class="attention-count"><b id="stat-attention">0</b> need attention</span>
+      <span class="metric" title="Installed addons"><span data-glyph="addon-stack"></span><b id="stat-total">0</b> <span class="sr-only" id="stat-total-word">addons</span></span>
+      <span class="metric" title="Updates available"><span data-glyph="update"></span><b id="stat-updates">0</b> <span class="sr-only"><span id="stat-updates-word">updates</span> available</span></span>
+      <span class="metric hidden" id="stat-curse-wrap" title="Updates on CurseForge"><span data-glyph="update-elsewhere"></span><b id="stat-curse">0</b> on CurseForge</span>
+      <span class="metric attention-count" title="Needs attention"><span data-glyph="attention"></span><b id="stat-attention">0</b> <span class="sr-only">need attention</span></span>
       <span id="summary" class="sr-only" role="status"></span>
       <span class="grow"></span><label class="chk"><input type="checkbox" id="show-ignored"> Show ignored</label>
       <span id="last-checked">Not checked yet</span>

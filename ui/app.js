@@ -6,6 +6,51 @@ const openUrl = (u) => T.opener.openUrl(u).catch((e) => toast(String(e), true));
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 
+// Forge glyphs: 24-unit die, clipped corners and a two-unit cut.
+// Keep SVG inline so packaged webviews need no secondary resource fetch.
+const glyphPaths = {
+  "addon-stack": "M2 7l10-5 10 5-10 5z M2 12l10 5 10-5 M2 17l10 5 10-5",
+  update: "M5 11l7-7 7 7 M12 5v12 M4 17v4h16v-4",
+  attention: "M11 3h2l9 16-1 2H3l-1-2z M12 9v5 M12 17v1",
+  check: "M3 12l6 6L21 5",
+  pinned: "M14 2l8 8-2 2-2-1-5 6-6-6 6-5-1-2z M10 14l-8 8",
+  ignored: "M3 3l18 18 M9 5Q16 3 22 12l-3 4 M5 8l-3 4q6 9 14 6 M9 9a4 4 0 0 0 6 6",
+  key: "M9 13a6 6 0 1 1 3 3l-3 3H6v3H2v-4z M16 7l1 1",
+  "not-checked": "M6 8a6 6 0 1 1 9 5l-3 2v2 M12 20v2",
+  error: "M8 2h8l6 6v8l-6 6H8l-6-6V8z M8 8l8 8 M16 8l-8 8",
+  "update-elsewhere": "M10 4H4L2 6v14l2 2h14l2-2v-6 M13 2h9v9 M22 2L10 14",
+  forever: "M12 12C8 4 2 5 2 12s6 8 10 0 10-7 10 0-6 8-10 0Z",
+  downloads: "M12 2v13 M6 10l6 6 6-6 M3 20h18",
+  install: "M12 2v11 M7 8l5 5 5-5 M6 12l-4 5v4h20v-4l-4-5 M2 17h6l2 2h4l2-2h6",
+  "zip-install": "M12 21H3V3h11l4 4v3 M8 3v2h2v2H8v2h2v2H8v4h3v-4 M18 13v9 M14 18h8",
+  rescan: "M11 19H2V5h7l2 3h10v3 M19 16a4 4 0 1 1-8 0 4 4 0 1 1 8 0 M18 19l4 4",
+  retry: "M3 4v6h6 M3 10A9 9 0 1 1 4 16",
+  refresh: "M21 4v6h-6 M21 10A9 9 0 1 0 20 16",
+  "check-updates": "M19 10a8 8 0 1 1-16 0 8 8 0 1 1 16 0 M17 16l5 6 M8 10l3-3 3 3 M11 8v6",
+  folder: "M2 19V5h7l2 3h9v3 M2 19l3-8h17l-3 8z",
+  close: "M5 5l14 14 M19 5L5 19",
+  more: "M3 12l1-1 1 1-1 1z M11 12l1-1 1 1-1 1z M19 12l1-1 1 1-1 1z",
+  copy: "M8 8h11l2 2v11H8z M4 16H3V3h11l2 2",
+  clock: "M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0 M12 6v6l5 3",
+  "settings-cog": "M10 2h4l1 3 2 1 3-1 2 4-3 2v2l3 2-2 4-3-1-2 1-1 3h-4l-1-3-2-1-3 1-2-4 3-2v-2L2 9l2-4 3 1 2-1z M15 12a3 3 0 1 1-6 0 3 3 0 1 1 6 0",
+};
+
+function glyph(id) {
+  return `<svg class="glyph" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="${glyphPaths[id]}"/></svg>`;
+}
+
+function mark(id, label, visible = false, tip = label) {
+  return `<span class="mark-label" title="${esc(tip)}">${glyph(id)}<span class="${visible ? "" : "sr-only"}">${esc(label)}</span></span>`;
+}
+
+function iconButton(button, id, label, caption = "") {
+  button.setAttribute("aria-label", label);
+  button.title = label;
+  button.classList.add("glyph-button");
+  button.innerHTML = glyph(id) + esc(caption);
+}
+
+
 let packages = [];
 let catalog = [];
 let busy = false;
@@ -182,6 +227,12 @@ function badge(p) {
     unknown: "Not checked",
     checking: "Checking",
   };
+  const symbol = { ok: "check", update: "update", "curse-update": "update-elsewhere",
+    error: "error", "no-key": "key", unknown: "not-checked" }[p.status];
+  if (symbol) {
+    const keepWord = ["error", "no-key", "curse-update"].includes(p.status);
+    return `<span class="badge stamped ${esc(p.status)}">${mark(symbol, map[p.status], keepWord)}</span>`;
+  }
   return `<span class="badge ${p.status}">${p.status === "checking" ? '<span class="spinner"></span> ' : ""}${map[p.status] || p.status}</span>`;
 }
 
@@ -271,8 +322,8 @@ function renderInstalled() {
         .map((p) => {
           const flags = [
             p.supports_forever ? "" : `<span class="badge not-forever" title="No 16001 interface or _Forever toc found">not for Forever</span>`,
-            p.pinned ? `<span class="badge pinned" title="Updates held back">pinned</span>` : "",
-            p.ignored ? `<span class="badge managed">ignored</span>` : "",
+            p.pinned ? `<span class="badge stamped pinned">${mark("pinned", "pinned", false, "Pinned: updates held back")}</span>` : "",
+            p.ignored ? `<span class="badge stamped managed">${mark("ignored", "Ignored")}</span>` : "",
           ].filter(Boolean).join(" ");
           const sourceLabel = installedSourceLabel(p);
           const src = p.source_url
@@ -299,8 +350,8 @@ function renderInstalled() {
         <div class="c-src">${src}</div>
         <div class="c-status">${badge(p)}${p.remote_prerelease && p.status === "update" ? ' <span class="badge pre">beta</span>' : ""}</div>
         <div class="c-act">
-          ${canUpdate && (p.status === "update" || retry) && !p.pinned ? `<button class="btn small primary" data-act="update">${btnLabel}</button>` : ""}
-          <details class="more-actions"><summary aria-label="Options for ${esc(p.name)}" title="Addon options">···</summary><div class="action-menu">
+          ${canUpdate && (p.status === "update" || retry) && !p.pinned ? `<button class="btn small primary glyph-button" data-act="update" title="${btnLabel} ${esc(p.name)}" aria-label="${btnLabel} ${esc(p.name)}">${glyph(retry ? "retry" : "update")}</button>` : ""}
+          <details class="more-actions"><summary aria-label="Options for ${esc(p.name)}" title="Addon options">${glyph("more")}</summary><div class="action-menu">
           ${canUpdate ? `<button class="btn small" data-act="update">${btnLabel}</button>` : ""}
           <button class="btn small" data-act="pin" title="${p.pinned ? "Allow updates again" : "Hold this addon at its current version"}">${p.pinned ? "Allow updates" : "Pin version"}</button>
           <button class="btn small" data-act="ignore" title="${p.ignored ? "Show it again" : "Hide it from the list and stop checking it, e.g. your own addons or ones with no update source"}">${p.ignored ? "Unignore" : "Ignore"}</button>
@@ -527,6 +578,8 @@ function mergeStatus(fresh, old, resolved = []) {
 
 async function checkUpdates() {
   setBusy(true);
+  $("btn-check").title = "Checking for updates";
+  $("btn-check").setAttribute("aria-label", "Checking for updates");
   $("btn-check").innerHTML = '<span class="spinner"></span> Checking…';
   packages.forEach((p) => {
     if (p.source && p.status !== "no-key" && !p.ignored) p.status = "checking";
@@ -541,7 +594,7 @@ async function checkUpdates() {
   } catch (err) {
     toast(String(err), true);
   } finally {
-    $("btn-check").textContent = "Check for updates";
+    iconButton($("btn-check"), "check-updates", "Check for updates", "Check");
     setBusy(false);
   }
 }
@@ -728,19 +781,19 @@ function githubRepoFrom(text) {
 
 function catalogRowHtml(e) {
           const srcs = installSources(e);
-          const fv = e.forever === true ? `<span class="badge forever">Forever</span>` : e.forever === false ? `<span class="badge not-forever">No Forever build</span>` : "";
+          const fv = e.forever === true ? `<span class="badge stamped forever">${mark("forever", "Forever compatible")}</span>` : e.forever === false ? `<span class="badge not-forever">No Forever build</span>` : "";
           const srcCell = srcs.length > 1
             ? `<select class="src-pick" aria-label="Install from">${srcs.map((s) => `<option value="${s.kind}">${esc(s.label)}</option>`).join("")}</select>`
             : srcs.length === 1
               ? `<a href="#" data-url="${esc(srcs[0].url)}">${esc(srcs[0].title || srcs[0].label)}</a>`
               : `<a href="#" data-url="${esc(entryUrl(e) || "#")}">${esc(e.wago ? "Wago" : e.wowi ? "WoWInterface" : e.tukui ? "TukUI" : "CurseForge only")}</a>`;
           return `<div class="item" data-id="${esc(e.id)}">
-            <div class="c-name clickable" data-detail="${esc(e.id)}" title="Details">${iconTile("c", e.id, e.name)}<div class="nm-wrap"><span class="nm">${esc(e.name)}</span><span class="flags">${fv}${e.installed ? ' <span class="badge ok">installed</span>' : ""}</span><div class="sub-line" title="${esc(e.desc || "")}">${esc(e.desc || "")}</div></div></div>
+            <div class="c-name clickable" data-detail="${esc(e.id)}" title="Details">${iconTile("c", e.id, e.name)}<div class="nm-wrap"><span class="nm">${esc(e.name)}</span><span class="flags">${fv}${e.installed ? ` <span class="badge stamped ok">${mark("check", "installed")}</span>` : ""}</span><div class="sub-line" title="${esc(e.desc || "")}">${esc(e.desc || "")}</div></div></div>
             <div class="c-cat muted">${esc(e.category || "")}</div>
-            <div class="c-dl" title="${downloadsOf(e) != null ? esc(downloadsOf(e).toLocaleString() + " downloads, all time, counted on " + downloadSource(e)) : "No download count for this source"}">${downloadsOf(e) != null ? `<b>${fmtCount(downloadsOf(e))}</b>` : `<span class="muted">\u2014</span>`}${e.updated_at ? `<div class="sub-line">${ago(e.updated_at)}</div>` : ""}</div>
+            <div class="c-dl" title="${downloadsOf(e) != null ? esc(downloadsOf(e).toLocaleString() + " downloads, all time, counted on " + downloadSource(e)) : "No download count for this source"}">${downloadsOf(e) != null ? `${glyph("downloads")} <b>${fmtCount(downloadsOf(e))}</b><span class="sr-only"> downloads</span>` : `<span class="muted">\u2014</span>`}${e.updated_at ? `<div class="sub-line">${ago(e.updated_at)}</div>` : ""}</div>
             <div class="c-src">${srcCell}</div>
             <div class="c-act">
-              ${srcs.length ? `<button class="btn small" data-act="install">${e.installed ? "Reinstall" : "Install"}</button>` : `<span class="badge curse-only">link only</span>`}
+              ${srcs.length ? `<button class="btn small glyph-button" data-act="install">${glyph(e.installed ? "refresh" : "install")}${e.installed ? "Reinstall" : "Install"}</button>` : `<span class="badge curse-only">link only</span>`}
             </div>
           </div>`;
 }
@@ -827,14 +880,14 @@ async function openDetail(id, installedPackage = null) {
   $("detail-icon").innerHTML = src ? `<img src="${src}" alt="">` : esc(e.name.replace(/^[^a-z0-9]+/i, "").charAt(0).toUpperCase() || "?");
   $("detail-icon").dataset.ico = iconKey; // filled in by loadIcons if it arrives later
   $("detail-name").textContent = e.name;
-  const bits = [e.category, installedPackage?.source_label || (entry ? sourceLabel(e) : "No update source")];
-  if (installedPackage?.installed_version) bits.push(`Installed ${installedPackage.installed_version}`);
-  if (installedPackage?.remote_version) bits.push(`Available ${installedPackage.remote_version}${installedPackage.remote_prerelease ? " (beta)" : ""}`);
-  if (downloadsOf(e) != null) bits.push(`${fmtCount(downloadsOf(e))} downloads`);
-  if (e.updated_at) bits.push(ago(e.updated_at));
-  $("detail-meta").innerHTML = bits.filter(Boolean).map(esc).join(" \u00b7 ") +
-    (e.forever === true ? ' \u00b7 <span class="badge forever">Forever</span>' : e.forever === false ? ' \u00b7 <span class="badge not-forever">No Forever build</span>' : "") +
-    (e.installed ? ' \u00b7 <span class="badge ok">installed</span>' : "");
+  const bits = [e.category, installedPackage?.source_label || (entry ? sourceLabel(e) : "No update source")].filter(Boolean).map(esc);
+  if (installedPackage?.installed_version) bits.push(mark("check", `Installed ${installedPackage.installed_version}`, true));
+  if (installedPackage?.remote_version) bits.push(mark("update", `Available ${installedPackage.remote_version}${installedPackage.remote_prerelease ? " (beta)" : ""}`, true));
+  if (downloadsOf(e) != null) bits.push(mark("downloads", "Downloads") + " " + esc(fmtCount(downloadsOf(e))));
+  if (e.updated_at) bits.push(mark("clock", "Last updated") + " " + esc(ago(e.updated_at)));
+  $("detail-meta").innerHTML = bits.join(" · ") +
+    (e.forever === true ? ` \u00b7 <span class="badge stamped forever">${mark("forever", "Forever compatible")}</span>` : e.forever === false ? ' \u00b7 <span class="badge not-forever">No Forever build</span>' : "") +
+    (e.installed && !installedPackage?.installed_version ? ` \u00b7 <span class="badge stamped ok">${mark("check", "installed")}</span>` : "");
   $("detail-desc").textContent = e.desc || "";
   const localInfo = installedPackage ? `<div class="muted">Folders: ${installedPackage.folders.map(esc).join(", ")}</div>` : "";
   // GitHub addons show their README and release notes; CurseForge ones their
@@ -928,13 +981,13 @@ function curseParams() {
 }
 
 function curseRowHtml(r) {
-  const act = r.installed ? '<span class="badge ok">installed</span>'
-    : r.installable ? `<button class="btn small" data-act="curse-install">Install</button>`
+  const act = r.installed ? `<span class="badge stamped ok">${mark("check", "installed")}</span>`
+    : r.installable ? `<button class="btn small glyph-button" data-act="curse-install">${glyph("install")}Install</button>`
     : `<span class="badge curse-only" title="The author only distributes this through CurseForge's own app; the link downloads its Forever file from CurseForge">link only</span>`;
   return `<div class="item" data-id="${r.id}">
         <div class="c-name">${iconTile("cf", String(r.id), r.name)}<div class="nm-wrap"><a class="nm" href="#" data-url="${esc(r.url)}">${esc(r.name)}</a><div class="sub-line" title="${esc(r.summary)}">${esc(r.summary)}</div></div></div>
         <div class="c-cat muted">${esc(r.category || "")}</div>
-        <div class="c-dl" title="${esc((r.downloads || 0).toLocaleString() + " downloads, all time, counted on CurseForge (all game versions)")}"><b>${fmtCount(r.downloads)}</b></div>
+        <div class="c-dl" title="${esc((r.downloads || 0).toLocaleString() + " downloads, all time, counted on CurseForge (all game versions)")}">${glyph("downloads")} <b>${fmtCount(r.downloads)}</b><span class="sr-only"> downloads</span></div>
         <div class="c-src"><a href="#" data-url="${esc(r.url)}">CurseForge</a></div>
         <div class="c-act">${act}</div>
       </div>`;
@@ -1049,7 +1102,7 @@ async function onCurseInstallClick(e) {
       return;
     }
     toast(explainError(err), true);
-    btn.textContent = "Install";
+    btn.innerHTML = glyph("install") + "Install";
   } finally {
     setBusy(false);
   }
@@ -1562,6 +1615,18 @@ $("btn-zip").onclick = async () => {
 };
 
 // ---------------------------------------------------------------- boot
+iconButton($("btn-check"), "check-updates", "Check for updates", "Check");
+iconButton($("btn-rescan"), "rescan", "Rescan AddOns folder");
+iconButton($("btn-zip"), "zip-install", "Install downloaded ZIP", "Install ZIP");
+iconButton($("btn-catalog-refresh"), "refresh", "Refresh catalogue");
+iconButton($("btn-pick"), "folder", "Browse for WoW folder");
+iconButton($("detail-close"), "close", "Close");
+iconButton($("btn-share-copy"), "copy", "Copy share link", "Copy link");
+iconButton(document.querySelector(".game-settings"), "settings-cog", "WoW: Forever installation settings", "WoW: Forever");
+for (const slot of document.querySelectorAll("[data-glyph]")) {
+  slot.innerHTML = glyph(slot.dataset.glyph);
+}
+
 (async () => {
   await loadSettings();
   if (!settings || !settings.install_path) {
