@@ -138,7 +138,7 @@
           <button id="btn-save-path" class="btn primary">Save</button>
         </div>
         <div id="detected" class="detected"></div>
-        <p class="hint">The product folder AddonForge manages: <code>_forever_</code> for the live game, <code>_classic_beta_</code> for the beta. Only WoW: Forever for now. <button id="btn-open-folder" class="link">Open the AddOns folder</button></p>
+        <p class="hint">The product folder AddonForge manages: <code>_forever_</code> inside your World of Warcraft folder. Only WoW: Forever for now. <button id="btn-open-folder" class="link">Open the AddOns folder</button></p>
       </div>
     </div>
 
@@ -211,7 +211,9 @@
       <div class="pref-label">About</div>
       <div class="pref-body about">
         <p>AddonForge <span id="version"></span> by Pocket Forge Studios.</p>
-        <p class="hint">No accounts, no ads, no analytics. Talks only to the addon sites (GitHub, CurseForge, WoWInterface, TukUI, and Wago for preview images). At launch it reads the catalogue, download totals and its own update manifest from GitHub, then checks your installed addons for updates. CurseForge search and installs use an API key that ships inside AddonForge; it is only ever sent to api.curseforge.com. The only CurseForge data kept on disk is the project id and version name of what you installed.</p>
+        <p class="hint">No accounts, no ads, no analytics. Talks only to the addon sites: GitHub, CurseForge, WoWInterface and TukUI. At launch it reads the catalogue, download totals and its own update manifest from GitHub, then checks your installed addons for updates. CurseForge search, installs, update checks and changelogs use an API key that ships inside AddonForge; it is only ever sent to api.curseforge.com.</p>
+        <p class="hint">Pictures: addon icons come from the addon's own files or its GitHub author picture. The details window shows the first picture from a GitHub README through GitHub's own image proxy, and a picture hosted anywhere other than GitHub, CurseForge, WoWInterface or Wago is skipped.</p>
+        <p class="hint">Kept on this PC: your settings and the list of what AddonForge installed (for CurseForge addons, just the project id and version name), small icons, a day's copy of READMEs and pictures you opened, and a local log that is never uploaded. CurseForge search results and changelogs are held in memory only and are gone when you close the app. WTF backups go to Documents\AddonForge backups.</p>
         <p class="hint">Catalogue: <span id="catalog-info">…</span><br>Settings file: <code id="state-file"></code></p>
         <p class="hint"><a href="#" data-url="https://github.com/Topher121/AddonForge">Source code and catalogue</a> · <a href="#" data-url="https://ko-fi.com/pocketforgestudios">Support the dev</a> · <a href="#" data-url="https://discord.gg/2qyV5kxT9h">Discord</a> · <a href="#" data-url="mailto:PocketForgeStudios@proton.me">PocketForgeStudios@proton.me</a></p>
         <p class="hint">Independent project. Not affiliated with CurseForge, Overwolf, Blizzard Entertainment, Wago, WoWInterface or TukUI. World of Warcraft is a trademark of Blizzard Entertainment.</p>

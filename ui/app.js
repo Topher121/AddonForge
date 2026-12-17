@@ -1279,7 +1279,7 @@ async function detect() {
   try {
     const found = await invoke("find_installs");
     if (!found.length) {
-      $("detected").innerHTML = `<span class="muted">Nothing found in the usual places. Use Browse… to pick the <code>_classic_beta_</code> folder yourself.</span>`;
+      $("detected").innerHTML = `<span class="muted">Nothing found in the usual places. Use Browse… to pick the <code>_forever_</code> folder yourself.</span>`;
       return;
     }
     $("detected").innerHTML = found
@@ -1315,7 +1315,7 @@ $("btn-detect").onclick = detect;
 $("btn-save-path").onclick = savePath;
 $("btn-pick").onclick = async () => {
   try {
-    const dir = await T.dialog.open({ directory: true, multiple: false, title: "Pick the WoW product folder (e.g. _classic_beta_)" });
+    const dir = await T.dialog.open({ directory: true, multiple: false, title: "Pick the WoW product folder (e.g. _forever_)" });
     if (dir) {
       $("install-path").value = dir;
       await savePath();
