@@ -1,428 +1,428 @@
 {
- "updated": "2026-12-27",
+ "updated": "2026-12-28",
  "entries": {
   "bigwigs": {
-   "downloads": 2710308,
+   "downloads": 2712278,
    "updated_at": "2026-12-24T16:37:20Z",
    "source": "github"
   },
   "dbm": {
-   "downloads": 1304093,
+   "downloads": 1305903,
    "updated_at": "2026-12-14T21:23:46Z",
    "source": "github"
   },
   "dbm-dungeons": {
-   "downloads": 746857,
+   "downloads": 748185,
    "updated_at": "2026-12-13T02:09:18Z",
    "source": "github"
   },
   "dbm-vanilla": {
-   "downloads": 285813,
+   "downloads": 286273,
    "updated_at": "2026-12-23T22:45:07Z",
    "source": "github"
   },
   "dbm-sound-events-pack": {
-   "downloads": 80356,
+   "downloads": 80385,
    "updated_at": "2026-11-27T01:40:14Z",
    "source": "github"
   },
   "plater": {
-   "downloads": 979161,
+   "downloads": 980442,
    "updated_at": "2026-11-15T12:11:41Z",
    "source": "github"
   },
   "better-blizz-plates": {
-   "downloads": 9492,
+   "downloads": 9600,
    "updated_at": "2026-12-05T17:19:35Z",
    "source": "github"
   },
   "better-blizz-frames": {
-   "downloads": 9880,
+   "downloads": 9975,
    "updated_at": "2026-12-05T17:19:09Z",
    "source": "github"
   },
   "better-blizz-addons": {
-   "downloads": 1544,
+   "downloads": 1558,
    "updated_at": "2026-12-03T03:04:41Z",
    "source": "github"
   },
   "restedxp": {
-   "downloads": 2060434,
-   "updated_at": "2026-12-21T19:38:13Z",
+   "downloads": 2063991,
+   "updated_at": "2026-12-28T03:28:22Z",
    "source": "github"
   },
   "classicui-forever": {
-   "downloads": 1835,
-   "updated_at": "2026-12-26T21:51:45Z",
+   "downloads": 1848,
+   "updated_at": "2026-12-27T18:34:35Z",
    "source": "github"
   },
   "easyfind": {
-   "downloads": 774,
-   "updated_at": "2026-12-26T21:24:48Z",
+   "downloads": 798,
+   "updated_at": "2026-12-27T19:58:46Z",
    "source": "github"
   },
   "seal-timers-forever": {
-   "downloads": 825,
+   "downloads": 841,
    "updated_at": "2026-12-23T22:55:32Z",
    "source": "github"
   },
   "wow-translator": {
-   "downloads": 1422,
+   "downloads": 1445,
    "updated_at": "2026-12-23T22:56:10Z",
    "source": "github"
   },
   "betterbags": {
-   "downloads": 266763,
+   "downloads": 267945,
    "updated_at": "2026-12-02T15:48:01Z",
    "source": "github"
   },
   "betterbags-teleports": {
-   "downloads": 9673,
+   "downloads": 9688,
    "updated_at": "2026-12-05T00:26:16Z",
    "source": "github"
   },
   "betterbags-bound": {
-   "downloads": 36394,
+   "downloads": 36448,
    "updated_at": "2026-10-14T19:06:41Z",
    "source": "github"
   },
   "bagsync": {
-   "downloads": 158509,
+   "downloads": 158613,
    "updated_at": "2026-12-02T07:22:37Z",
    "source": "github"
   },
   "bankstack": {
-   "downloads": 47038,
+   "downloads": 47059,
    "updated_at": "2026-12-04T02:43:50Z",
    "source": "github"
   },
   "bugsack": {
-   "downloads": 892758,
+   "downloads": 894215,
    "updated_at": "2026-12-22T08:45:39Z",
    "source": "github"
   },
   "mute-sound-file": {
-   "downloads": 66381,
+   "downloads": 66400,
    "updated_at": "2026-10-22T20:51:07Z",
    "source": "github"
   },
   "target-percent": {
-   "downloads": 8355,
+   "downloads": 8358,
    "updated_at": "2026-10-22T20:55:33Z",
    "source": "github"
   },
   "silverdragon": {
-   "downloads": 282241,
+   "downloads": 283397,
    "updated_at": "2026-12-08T05:27:39Z",
    "source": "github"
   },
   "simple-item-level": {
-   "downloads": 200694,
+   "downloads": 201709,
    "updated_at": "2026-12-06T02:11:52Z",
    "source": "github"
   },
   "immersion": {
-   "downloads": 203423,
+   "downloads": 204494,
    "updated_at": "2026-09-24T06:59:53Z",
    "source": "github"
   },
   "xloot": {
-   "downloads": 3902,
+   "downloads": 3952,
    "updated_at": "2026-12-18T01:19:02Z",
    "source": "github"
   },
   "all-the-things": {
-   "downloads": 810051,
+   "downloads": 811518,
    "updated_at": "2026-12-26T19:39:03Z",
    "source": "github"
   },
   "transmog-loot-helper": {
-   "downloads": 9175,
+   "downloads": 9186,
    "updated_at": "2026-12-10T22:59:35Z",
    "source": "github"
   },
   "equip-recommended-gear": {
-   "downloads": 5309,
+   "downloads": 5311,
    "updated_at": "2026-12-10T22:58:42Z",
    "source": "github"
   },
   "slackers-tweak-suite": {
-   "downloads": 2044,
+   "downloads": 2054,
    "updated_at": "2026-12-10T22:59:38Z",
    "source": "github"
   },
   "watchtower": {
-   "downloads": 1745,
+   "downloads": 1755,
    "updated_at": "2026-12-02T20:45:53Z",
    "source": "github"
   },
   "move-any": {
-   "downloads": 316777,
-   "updated_at": "2026-12-23T14:10:29Z",
+   "downloads": 320252,
+   "updated_at": "2026-12-28T13:02:46Z",
    "source": "github"
   },
   "dark-mode": {
-   "downloads": 94851,
-   "updated_at": "2026-12-23T14:50:18Z",
+   "downloads": 98180,
+   "updated_at": "2026-12-28T13:00:57Z",
    "source": "github"
   },
   "improve-any": {
-   "downloads": 82389,
-   "updated_at": "2026-12-23T01:29:12Z",
+   "downloads": 85175,
+   "updated_at": "2026-12-28T13:01:50Z",
    "source": "github"
   },
   "healer-helper": {
-   "downloads": 4047,
-   "updated_at": "2026-12-21T00:54:25Z",
+   "downloads": 5145,
+   "updated_at": "2026-12-28T13:01:35Z",
    "source": "github"
   },
   "tank-helper": {
-   "downloads": 18419,
-   "updated_at": "2026-12-23T14:51:32Z",
+   "downloads": 19485,
+   "updated_at": "2026-12-28T13:03:44Z",
    "source": "github"
   },
   "world-map-pin": {
-   "downloads": 3955,
-   "updated_at": "2026-12-08T22:38:39Z",
+   "downloads": 5106,
+   "updated_at": "2026-12-28T13:04:11Z",
    "source": "github"
   },
   "edit-mode-expanded": {
-   "downloads": 55194,
+   "downloads": 55305,
    "updated_at": "2026-12-18T07:12:04Z",
    "source": "github"
   },
   "gathering-tracker": {
-   "downloads": 91695,
+   "downloads": 91768,
    "updated_at": "2026-11-14T22:14:12Z",
    "source": "github"
   },
   "rpg-loot-feed": {
-   "downloads": 12310,
+   "downloads": 12334,
    "updated_at": "2026-12-16T06:00:32Z",
    "source": "github"
   },
   "carbonite": {
-   "downloads": 18210,
+   "downloads": 18231,
    "updated_at": "2026-12-08T09:59:30Z",
    "source": "github"
   },
   "xanchat": {
-   "downloads": 3204,
+   "downloads": 3221,
    "updated_at": "2026-12-26T15:57:44Z",
    "source": "github"
   },
   "lagbar": {
-   "downloads": 12652,
+   "downloads": 12655,
    "updated_at": "2026-12-26T15:58:20Z",
    "source": "github"
   },
   "xan-buff-timers": {
-   "downloads": 1722,
+   "downloads": 1724,
    "updated_at": "2026-12-26T15:59:10Z",
    "source": "github"
   },
   "xan-durability": {
-   "downloads": 5008,
+   "downloads": 5010,
    "updated_at": "2026-12-26T16:12:24Z",
    "source": "github"
   },
   "xan-exp": {
-   "downloads": 2490,
+   "downloads": 2504,
    "updated_at": "2026-12-26T16:08:13Z",
    "source": "github"
   },
   "xan-gold-mine": {
-   "downloads": 2415,
+   "downloads": 2426,
    "updated_at": "2026-12-26T15:58:47Z",
    "source": "github"
   },
   "right-click-self-cast": {
-   "downloads": 2850,
+   "downloads": 2852,
    "updated_at": "2026-12-26T16:07:04Z",
    "source": "github"
   },
   "blizz-hud-tweaks": {
-   "downloads": 28223,
+   "downloads": 28241,
    "updated_at": "2026-12-22T00:04:11Z",
    "source": "github"
   },
   "merchant-plus": {
-   "downloads": 2697,
+   "downloads": 2707,
    "updated_at": "2026-12-03T04:39:05Z",
    "source": "github"
   },
   "pixel-perfect-ui-scale": {
-   "downloads": 1409,
+   "downloads": 1422,
    "updated_at": "2026-12-01T19:01:04Z",
    "source": "github"
   },
   "chattery": {
-   "downloads": 1634,
+   "downloads": 1648,
    "updated_at": "2026-12-02T01:28:20Z",
    "source": "github"
   },
   "aurarium": {
-   "downloads": 2448,
+   "downloads": 2460,
    "updated_at": "2026-12-23T11:36:49Z",
    "source": "github"
   },
   "azeriteui5-junnez": {
-   "downloads": 2910,
+   "downloads": 2920,
    "updated_at": "2026-12-25T16:15:42Z",
    "source": "github"
   },
   "vital-frame": {
-   "downloads": 1644,
+   "downloads": 1663,
    "updated_at": "2026-11-05T04:26:23Z",
    "source": "github"
   },
   "waypoint-ui": {
-   "downloads": 788,
+   "downloads": 799,
    "updated_at": "2026-12-16T06:38:11Z",
    "source": "github"
   },
   "loots-ui": {
-   "downloads": 122,
+   "downloads": 123,
    "updated_at": "2026-11-04T19:44:37Z",
    "source": "github"
   },
   "auto-spell-ranks": {
-   "downloads": 236,
+   "downloads": 239,
    "updated_at": "2026-11-12T15:14:19Z",
    "source": "github"
   },
   "shaman-forever": {
-   "downloads": 1925,
+   "downloads": 1936,
    "updated_at": "2026-12-02T12:03:12Z",
    "source": "github"
   },
   "hiding-bar": {
-   "downloads": 8354,
+   "downloads": 8357,
    "updated_at": "2026-12-08T13:18:34Z",
    "source": "github"
   },
   "tellmewhen": {
-   "downloads": 462791,
+   "downloads": 463970,
    "updated_at": "2026-12-05T07:40:55Z",
    "source": "github"
   },
   "idtip": {
-   "downloads": 185465,
+   "downloads": 186479,
    "updated_at": "2026-12-16T08:46:24Z",
    "source": "github"
   },
   "molinari": {
-   "downloads": 125555,
+   "downloads": 126605,
    "updated_at": "2026-12-12T05:12:41Z",
    "source": "github"
   },
   "icehud": {
-   "downloads": 38227,
+   "downloads": 38270,
    "updated_at": "2026-12-23T04:08:36Z",
    "source": "github"
   },
   "breakables": {
-   "downloads": 6003,
+   "downloads": 6015,
    "updated_at": "2026-10-24T04:40:08Z",
    "source": "github"
   },
   "repair-broker": {
-   "downloads": 33639,
+   "downloads": 33651,
    "updated_at": "2026-10-21T02:51:55Z",
    "source": "github"
   },
   "character-notes": {
-   "downloads": 44727,
+   "downloads": 44747,
    "updated_at": "2026-12-06T16:26:32Z",
    "source": "github"
   },
   "loot-pro": {
-   "downloads": 1797,
+   "downloads": 1809,
    "updated_at": "2026-12-07T05:52:57Z",
    "source": "github"
   },
   "nice-damage": {
-   "downloads": 3295,
+   "downloads": 3325,
    "updated_at": "2026-12-03T10:30:44Z",
    "source": "github"
   },
   "mania-tip": {
-   "downloads": 1374,
+   "downloads": 1384,
    "updated_at": "2026-11-21T14:29:33Z",
    "source": "github"
   },
   "vendor-price-plus": {
-   "downloads": 2265,
+   "downloads": 2284,
    "updated_at": "2026-10-19T22:53:11Z",
    "source": "github"
   },
   "i-will-remember": {
-   "downloads": 3606,
+   "downloads": 3621,
    "updated_at": "2026-12-20T15:22:50Z",
    "source": "github"
   },
   "arc-lfg-filter": {
-   "downloads": 2262,
+   "downloads": 2297,
    "updated_at": "2026-11-10T10:20:22Z",
    "source": "github"
   },
   "titan-reputation": {
-   "downloads": 1617,
+   "downloads": 1629,
    "updated_at": "2026-10-05T16:17:19Z",
    "source": "github"
   },
   "map-pin-timers": {
-   "downloads": 2911,
+   "downloads": 2921,
    "updated_at": "2026-12-22T22:59:51Z",
    "source": "github"
   },
   "make-room-classic": {
-   "downloads": 1783,
+   "downloads": 1794,
    "updated_at": "2026-11-23T17:04:27Z",
    "source": "github"
   },
   "can-opener": {
-   "downloads": 1568,
+   "downloads": 1583,
    "updated_at": "2026-12-16T23:48:42Z",
    "source": "github"
   },
   "terrible-buff-tracker": {
-   "downloads": 1701,
+   "downloads": 1713,
    "updated_at": "2026-12-02T01:33:37Z",
    "source": "github"
   },
   "untethered": {
-   "downloads": 969,
+   "downloads": 971,
    "updated_at": "2026-09-18T17:42:41Z",
    "source": "github"
   },
   "scrolling-quest-text": {
-   "downloads": 1010,
+   "downloads": 1014,
    "updated_at": "2026-09-23T00:37:15Z",
    "source": "github"
   },
   "cooldown-alert": {
-   "downloads": 1368,
+   "downloads": 1378,
    "updated_at": "2026-12-16T22:45:20Z",
    "source": "github"
   },
   "shortwave": {
-   "downloads": 1540,
+   "downloads": 1550,
    "updated_at": "2026-12-09T11:52:17Z",
    "source": "github"
   },
   "voidbox": {
-   "downloads": 1718,
+   "downloads": 1728,
    "updated_at": "2026-12-20T19:39:32Z",
    "source": "github"
   },
   "texture-atlas-viewer": {
-   "downloads": 1415,
+   "downloads": 1427,
    "updated_at": "2026-10-16T18:24:18Z",
    "source": "github"
   },
   "datamine": {
-   "downloads": 6059,
+   "downloads": 6071,
    "updated_at": "2026-09-21T03:50:18Z",
    "source": "github"
   },
@@ -432,87 +432,87 @@
    "source": "wowi"
   },
   "questie": {
-   "downloads": 7870510,
-   "updated_at": "2026-12-25T23:21:35Z",
+   "downloads": 7882816,
+   "updated_at": "2026-12-28T08:53:39Z",
    "source": "github"
   },
   "prat": {
-   "downloads": 281888,
+   "downloads": 282867,
    "updated_at": "2026-12-23T04:55:02Z",
    "source": "github"
   },
   "blizzmove": {
-   "downloads": 351733,
+   "downloads": 352879,
    "updated_at": "2026-12-02T11:20:13Z",
    "source": "github"
   },
   "littlewigs": {
-   "downloads": 2154633,
+   "downloads": 2156356,
    "updated_at": "2026-12-23T12:27:34Z",
    "source": "github"
   },
   "threat-plates": {
-   "downloads": 215015,
+   "downloads": 216134,
    "updated_at": "2026-12-01T21:11:57Z",
    "source": "github"
   },
   "pawn": {
-   "downloads": 2206193,
+   "downloads": 2206413,
    "updated_at": "2026-12-04T20:14:44Z",
    "source": "github"
   },
   "simulationcraft": {
-   "downloads": 4758119,
+   "downloads": 4759809,
    "updated_at": "2026-12-07T22:50:46Z",
    "source": "github"
   },
   "ellesmere-ui": {
-   "downloads": 122942,
-   "updated_at": "2026-12-27T00:08:13Z",
+   "downloads": 124812,
+   "updated_at": "2026-12-28T11:39:07Z",
    "source": "github"
   },
   "northern-sky-raid-tools": {
-   "downloads": 143773,
+   "downloads": 143908,
    "updated_at": "2026-12-18T22:39:14Z",
    "source": "github"
   },
   "bartender4": {
-   "downloads": 537721,
+   "downloads": 538970,
    "updated_at": "2026-12-12T12:57:41Z",
    "source": "github"
   },
   "plumber": {
-   "downloads": 923227,
-   "updated_at": "2026-12-12T14:34:24Z",
+   "downloads": 924246,
+   "updated_at": "2026-12-27T15:22:56Z",
    "source": "github"
   },
   "dialogue-ui": {
-   "downloads": 305452,
+   "downloads": 305678,
    "updated_at": "2026-12-21T13:13:32Z",
    "source": "github"
   },
   "forever-dungeon-routes": {
-   "downloads": 1281,
-   "updated_at": "2026-12-24T17:43:21Z",
+   "downloads": 1322,
+   "updated_at": "2026-12-27T20:03:35Z",
    "source": "github"
   },
   "node-sight": {
-   "downloads": 1115,
+   "downloads": 1127,
    "updated_at": "2026-12-26T07:18:11Z",
    "source": "github"
   },
   "road-to-sixty": {
-   "downloads": 533,
+   "downloads": 541,
    "updated_at": "2026-12-22T00:30:50Z",
    "source": "github"
   },
   "forever-loot-sparkles": {
-   "downloads": 65447,
+   "downloads": 66748,
    "updated_at": "2026-12-22T13:46:14Z",
    "source": "github"
   },
   "hastes-super-tweaks": {
-   "downloads": 2122,
+   "downloads": 2145,
    "updated_at": "2026-12-24T00:23:19Z",
    "source": "github"
   }
