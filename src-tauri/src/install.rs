@@ -385,13 +385,14 @@ pub fn place(
     // Held until this install has finished or rolled back, so no other copy of
     // the app can recover or remove its folders in the meantime.
     let _guard = lock_addons(addons_dir)?;
-    place_locked(zip_path, addons_dir, protected_folders)
+    place_locked(zip_path, addons_dir, protected_folders, false)
 }
 
 /// What an install put in place.
 #[derive(Debug, Default)]
 pub struct Placed {
     pub folders: Vec<String>,
+    pub questie_trace_marker: Option<String>,
     /// Helper scripts left out by the safety scan (relative zip paths).
     pub skipped: Vec<String>,
 }
@@ -401,6 +402,7 @@ pub fn place_locked(
     zip_path: &Path,
     addons_dir: &Path,
     protected_folders: &HashMap<String, String>,
+    mark_questie_bundle: bool,
 ) -> anyhow::Result<Placed> {
     fs::create_dir_all(addons_dir)?;
     let work = addons_dir.join(TMP_DIR).join(unique());
@@ -450,6 +452,17 @@ pub fn place_locked(
                 Ok((src, name))
             })
             .collect::<anyhow::Result<_>>()?;
+        // Mark only the extracted bundle, before any live folder is moved.
+        // Never stamp a directory found at the destination after the swap.
+        let mut questie_trace_marker = None;
+        if mark_questie_bundle && targets.contains("questie") {
+            if let Some((trace, _)) = sources.iter().find(|(_, name)| name.eq_ignore_ascii_case("QuestieTrace")) {
+                let id = unique();
+                fs::File::create_new(trace.join(format!(".addonforge-{id}")))
+                    .context("could not mark the bundled QuestieTrace")?;
+                questie_trace_marker = Some(id);
+            }
+        }
         let mut moved: Vec<(PathBuf, PathBuf)> = Vec::new(); // (target, backup)
         let mut installed = Vec::new();
 
@@ -480,7 +493,7 @@ pub fn place_locked(
             }
             installed.push(name);
         }
-        Ok(Placed { folders: installed, skipped: scan.skipped })
+        Ok(Placed { folders: installed, skipped: scan.skipped, questie_trace_marker })
     })();
 
     if !keep_backups.get() {
@@ -571,7 +584,7 @@ fn local_zip_inner(
         let plan = ZipPlan { digest: format!("{:x}", hash.finalize()), folders, skipped: scan.skipped };
         if let Some(approved) = approved {
             if approved != &plan { anyhow::bail!("The ZIP or installed folders changed. Preview the ZIP again before installing."); }
-            place_locked(&copy, addons, &HashMap::new())?;
+            place_locked(&copy, addons, &HashMap::new(), false)?;
         }
         Ok(plan)
     })();

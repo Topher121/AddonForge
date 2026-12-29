@@ -39,6 +39,9 @@ pub struct AppState {
     /// Ownership for the other game folders, restored only on selecting that path.
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     other_installs: HashMap<PathBuf, HashMap<String, Installed>>,
+    /// Per-game proof of which QuestieTrace directory came from our bundle.
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub questie_trace_markers: HashMap<PathBuf, String>,
     /// Consider GitHub pre-releases and Wago beta builds when checking.
     #[serde(default)]
     pub allow_prerelease: bool,

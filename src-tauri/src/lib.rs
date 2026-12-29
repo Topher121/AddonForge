@@ -258,11 +258,11 @@ fn build_packages(st: &AppState, cat: &Catalog, folders: &[AddonFolder]) -> Vec<
         && on_disk.get("questiedb").and_then(|f| f.curse).is_some_and(|id| {
             Some(id) != questie.and_then(|e| e.curse)
         });
-    // A standalone QuestieTrace can have no source IDs at all. Only our own
-    // record of installing both folders proves that Trace belongs to Questie.
+    // An independent Trace can reuse a recorded path, with or without source IDs.
     let recorded_questie = managed_folder.get("questie").copied();
     let bundled_trace = on_disk.contains_key("questie") && recorded_questie.is_some()
-        && managed_folder.get("questietrace").copied() == recorded_questie;
+        && managed_folder.get("questietrace").copied() == recorded_questie
+        && on_disk.get("questietrace").is_some_and(|f| original_trace(st, &f.folder));
     let separate_component = |f: &AddonFolder| {
         (!bundled_trace && f.folder.eq_ignore_ascii_case("QuestieTrace"))
             || (!on_disk.contains_key("questie") && f.folder.eq_ignore_ascii_case("QuestieDB"))
@@ -698,10 +698,22 @@ fn questie_component(folder: &str) -> bool {
     folder.eq_ignore_ascii_case("QuestieDB") || folder.eq_ignore_ascii_case("QuestieTrace")
 }
 
+// A directory can be deleted and recreated between scans. A placement-specific
+// marker survives edits to the original TOC but disappears with the directory.
+fn original_trace(st: &AppState, folder: &str) -> bool {
+    let Some(game) = st.install_path.as_deref() else { return false };
+    let Some(id) = st.questie_trace_markers.get(Path::new(game)) else { return false };
+    if id.is_empty() || !id.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-') {
+        return false;
+    }
+    let marker = addons_dir(game).join(folder).join(format!(".addonforge-{id}"));
+    std::fs::symlink_metadata(marker).is_ok_and(|m| m.is_file() && m.len() == 0)
+}
+
 // A remnant has its own row, but its original bundle can still be reinstalled.
-// Require the record for both folders and a scan without the primary folder.
 fn recorded_questie_remnant(st: &AppState, packages: &[Package], owner: &str, folder: &str) -> bool {
     questie_component(folder)
+        && (!folder.eq_ignore_ascii_case("QuestieTrace") || original_trace(st, folder))
         && st.installed.get(owner).is_some_and(|rec| {
             rec.folders.iter().any(|f| f.eq_ignore_ascii_case("Questie"))
                 && rec.folders.iter().any(|f| f.eq_ignore_ascii_case(folder))
@@ -787,7 +799,18 @@ fn place_package_locked(
     };
     let mut protected = protected_package_folders(st, &packages, key);
     release_retired_entry_folders(&mut protected, st, cat, entry);
-    install::place_locked(zip, &addons_dir(install), &protected)
+    install::place_locked(zip, &addons_dir(install), &protected, entry.is_some_and(|e| e.id == "questie"))
+}
+
+fn record_placement(st: &mut AppState, key: &str, rec: &Installed, trace_marker: Option<String>) {
+    if let Some(game) = st.install_path.as_deref() {
+        if let Some(id) = trace_marker {
+            st.questie_trace_markers.insert(game.into(), id);
+        } else if rec.folders.iter().any(|f| f.eq_ignore_ascii_case("QuestieTrace")) {
+            st.questie_trace_markers.remove(Path::new(game));
+        }
+    }
+    record_install(st, key, rec);
 }
 
 fn record_install(st: &mut AppState, key: &str, rec: &Installed) {
@@ -1562,7 +1585,9 @@ async fn install_reporting(
         installed_at: state::now_secs(),
     };
     let (key_owned, rec_saved) = (key.to_string(), rec.clone());
-    change_install_settings(app, install, move |st| record_install(st, &key_owned, &rec_saved)).await?;
+    change_install_settings(app, install, move |st| {
+        record_placement(st, &key_owned, &rec_saved, placed.questie_trace_marker);
+    }).await?;
     drop(lock);
     logi!("installed {key} {} ({} folders)", rec.version, rec.folders.len());
     Ok((rec, placed.skipped))
@@ -3723,10 +3748,10 @@ mod tests {
             let src = Source::Github("Questie/Questie".into());
             let _lock = install::lock_addons(&root.join("Interface/AddOns"))?;
             let placed = place_package_locked(&zip, root.to_str().unwrap(), st, &catalog::bundled(), QUESTIE, &src)?;
-            record_install(st, QUESTIE, &Installed {
+            record_placement(st, QUESTIE, &Installed {
                 source: src.kind().into(), source_id: src.id(), version: "2".into(),
                 folders: placed.folders, ..Default::default()
-            });
+            }, placed.questie_trace_marker);
             Ok(())
         }
 
