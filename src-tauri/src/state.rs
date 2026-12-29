@@ -48,6 +48,10 @@ pub struct AppState {
     /// Package keys hidden from the Installed list.
     #[serde(default)]
     pub ignored: BTreeSet<String>,
+    /// Which held package key belongs to QuestieDB in each game. This does
+    /// not grant ownership or store the fingerprint or its file metadata.
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    questie_db_holds: HashMap<PathBuf, String>,
     /// A self-update version the user chose to skip ("v0.2.0-b7").
     #[serde(default)]
     pub skip_self_update: Option<String>,
@@ -156,14 +160,35 @@ impl AppState {
         Ok(file)
     }
 
-    pub fn save(&self) -> anyhow::Result<()> {
+    pub fn held_questie_db(&self) -> Option<u64> {
+        let path = Path::new(self.install_path.as_deref()?);
+        let key = self.questie_db_holds.get(path)?;
+        if !self.pinned.contains(key) && !self.ignored.contains(key) {
+            return None;
+        }
+        key.strip_prefix("curse:")?.parse().ok()
+    }
+
+    fn remember_questie_db_hold(&mut self) {
+        let held = |key: &str| self.pinned.contains(key) || self.ignored.contains(key);
+        self.questie_db_holds.retain(|_, key| held(key));
+        let Some(path) = &self.install_path else { return };
+        let Some(hit) = crate::sources::curseforge::folder_match(path, "QuestieDB") else { return };
+        let key = format!("curse:{}", hit.mod_id);
+        if held(&key) {
+            self.questie_db_holds.entry(path.into()).or_insert(key);
+        }
+    }
+
+    pub fn save(&mut self) -> anyhow::Result<()> {
         self.save_to(&Self::dir())
     }
 
     /// Write the settings atomically. The last good copy is kept as `state.json.bak`:
     /// it is only replaced by a current file that still reads back as valid, so a
     /// corrupt file can never overwrite the only good copy.
-    pub fn save_to(&self, dir: &Path) -> anyhow::Result<()> {
+    pub fn save_to(&mut self, dir: &Path) -> anyhow::Result<()> {
+        self.remember_questie_db_hold();
         fs::create_dir_all(dir)?;
         let tmp = dir.join("state.json.tmp");
         fs::write(&tmp, serde_json::to_vec_pretty(self)?)?;

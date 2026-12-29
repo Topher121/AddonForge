@@ -781,7 +781,7 @@ fn place_package_locked(
     }
     let entry = entry_for_source(cat, key, src);
     let packages = if entry.is_some_and(|e| e.group_required_dependencies) {
-        build_packages(st, cat, &scan_with_matches(install))
+        build_packages(st, cat, &scan_with_matches(install, st.held_questie_db()))
     } else {
         Vec::new()
     };
@@ -1306,10 +1306,11 @@ async fn scan_game(app: &App, st: &AppState) -> Result<Vec<Package>, String> {
     let install = st.install_path.as_deref().ok_or("No WoW install selected yet")?;
     let cat = catalog_cached(app).await;
     let target = install.to_string();
+    let held_db = st.held_questie_db();
     let (folders, flavor, client) = tokio::task::spawn_blocking(move || {
         let root = Path::new(&target);
         let flavor = wow::describe_install(root).map(|i| i.flavor).unwrap_or_default();
-        (scan_with_matches(&target), flavor, wow::client_interface(root).map(|c| c.1))
+        (scan_with_matches(&target, held_db), flavor, wow::client_interface(root).map(|c| c.1))
     })
     .await
     .map_err(err)?;
@@ -1328,9 +1329,16 @@ async fn scan_game(app: &App, st: &AppState) -> Result<Vec<Package>, String> {
 
 /// Folders with no CurseForge id of their own get the one their fingerprint
 /// matched (issue #8: addons installed by the CurseForge app rarely carry
-/// `X-Curse-Project-ID`). Memory only; see `refresh_fingerprints`.
-fn scan_with_matches(install: &str) -> Vec<AddonFolder> {
+/// `X-Curse-Project-ID`). A held QuestieDB stays separate when the in-memory
+/// match is absent, including during placement before the first update check.
+fn scan_with_matches(install: &str, held_db: Option<u64>) -> Vec<AddonFolder> {
     let mut folders = wow::scan_addons(Path::new(install));
+    // A saved hold takes precedence over a later fingerprint for the whole bundle.
+    if let Some(id) = held_db {
+        for db in folders.iter_mut().filter(|f| f.curse.is_none() && f.folder.eq_ignore_ascii_case("QuestieDB")) {
+            db.curse = Some(id);
+        }
+    }
     apply_matches(&mut folders, |f| sources::curseforge::folder_match(install, f));
     folders
 }
@@ -2033,7 +2041,7 @@ fn lock_for_removal(install: &str, cat: &Catalog) -> Result<(std::fs::File, AppS
     if saved.install_path.as_deref() != Some(install) {
         return Err("The selected game changed. Rescan before removing addons.".into());
     }
-    let packages = build_packages(&saved, cat, &scan_with_matches(install));
+    let packages = build_packages(&saved, cat, &scan_with_matches(install, saved.held_questie_db()));
     Ok((lock, saved, packages))
 }
 
@@ -3965,6 +3973,13 @@ mod tests {
             assert_eq!((db.pinned, db.ignored), (pin, !pin));
             assert!(!db.managed);
 
+            // A later match for the whole bundle must not undo the saved hold.
+            let bundle = FolderMatch { mod_id: 334372, file_name: "Questie.zip".into() };
+            sources::curseforge::remember_matches(install, &asked, HashMap::from([("questiedb".into(), bundle)]));
+            assert_eq!(install_bundle(&first, &mut st).unwrap_err().to_string(), error);
+            assert_eq!(fs::read_to_string(&local).unwrap(), "keep this file");
+            sources::curseforge::remember_matches(install, &asked, HashMap::new());
+
             // Releasing the last hold must not leave a permanent ownership claim.
             st.pinned.remove(&db.key);
             st.ignored.remove(&db.key);
@@ -4082,7 +4097,7 @@ mod tests {
         }
 
         fn check_replaced_trace(case: &str, extra: &str, owner: &str) {
-            let (root, st) = missing_primary(case);
+            let (root, mut st) = missing_primary(case);
             let addons = root.join("Interface/AddOns");
             st.save_to(&root).unwrap();
             // An external uninstall leaves the old record intact. A new folder
@@ -4090,7 +4105,7 @@ mod tests {
             fs::remove_dir_all(addons.join("QuestieDB")).unwrap();
             fs::remove_dir_all(addons.join("QuestieTrace")).unwrap();
             fixture(case, extra);
-            let mut st = AppState::load_from(&root);
+            st = AppState::load_from(&root);
             let before = serde_json::to_value(&st).unwrap();
             let error = install_bundle(&root, &mut st).unwrap_err().to_string();
             assert_eq!(error, format!("cannot replace addon folder QuestieTrace: it belongs to {owner}"));
