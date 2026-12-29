@@ -104,8 +104,12 @@
 
   /** One display row per addon: catalogue entries use the catalogue's own name and page. */
   function rowsFor(addons, catalog) {
+    var legacy = new Map();
+    Object.keys(catalog).forEach(function (id) {
+      if (catalog[id].legacyKey) legacy.set(catalog[id].legacyKey, id);
+    });
     return addons.map(function (a) {
-      var id = a.key.indexOf("cat:") === 0 ? a.key.slice(4) : "";
+      var id = a.key.indexOf("cat:") === 0 ? a.key.slice(4) : legacy.get(a.key.toLowerCase());
       var entry = id && Object.prototype.hasOwnProperty.call(catalog, id) ? catalog[id] : null;
       return {
         name: entry ? entry.n : (a.name || "(no name)"),

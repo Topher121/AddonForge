@@ -320,7 +320,12 @@ function sharePage(rel) {
   for (const e of cat.addons) {
     if (!slugOk(e.id)) continue;
     const entry = { n: e.name, i: installable(e) };
-    if (!entry.i) entry.label = e.curse_locked ? "CurseForge app" : sources(e)[0]?.label;
+    if (!entry.i) {
+      entry.label = e.curse_locked ? "CurseForge app" : sources(e)[0]?.label;
+      // Older direct installs can still share the repo key with no source.
+      const repo = entry.label === "GitHub" && e.url.match(/^https:\/\/github\.com\/([\w.-]+\/[\w.-]+)(?:\/|$)/i);
+      if (repo) entry.legacyKey = "github:" + repo[1].toLowerCase();
+    }
     data[e.id] = entry;
   }
   const get = rel && rel.setup ? esc(rel.setup.browser_download_url) : `${REPO_URL}/releases/latest`;
