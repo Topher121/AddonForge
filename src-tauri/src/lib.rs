@@ -3729,6 +3729,65 @@ mod tests {
             }
         }
 
+        fn check_legacy_switch(case: &str, bundle: bool, extra: &str, owner: &str) {
+            let first = fixture(&format!("{case}-first"), "");
+            let mut original = retired_pair(&first);
+            if bundle {
+                install_bundle(&first, &mut original).unwrap();
+            }
+            let second = fixture(case, extra);
+            add_questie(&second, &mut AppState::default());
+            // The old selector changed only the path. Use the old wire format even
+            // when the current app writes additional evidence of folder ownership.
+            let legacy = serde_json::json!({
+                "install_path": second,
+                "installed": original.installed,
+                "pinned": ["cat:other"]
+            });
+            fs::write(second.join("state.json"), serde_json::to_vec(&legacy).unwrap()).unwrap();
+            let mut st = AppState::load_from(&second);
+            assert_eq!(st.install_path.as_deref(), second.to_str());
+            assert!(st.pinned.contains("cat:other"));
+
+            let error = install_bundle(&second, &mut st).unwrap_err().to_string();
+            assert_eq!(error, format!("cannot replace addon folder QuestieTrace: it belongs to {owner}"));
+            let addons = second.join("Interface/AddOns");
+            assert_eq!(fs::read_to_string(addons.join("QuestieTrace/local.lua")).unwrap(), "keep this file");
+            assert!(fs::read_to_string(addons.join("Questie/Questie.toc")).unwrap().contains("## Version: 1"));
+            assert!(!addons.join("QuestieDB").exists());
+
+            // Neither row may offer permanent removal, even after saving the migration.
+            st.save_to(&second).unwrap();
+            let st = AppState::load_from(&second);
+            assert!(st.installed.is_empty());
+            let rows = build_packages(&st, &catalog::bundled(), &wow::scan_addons(&second));
+            assert!(rows.iter().all(|p| !p.managed));
+            assert_eq!(rows.iter().find(|p| p.key == QUESTIE).unwrap().folders, ["Questie"]);
+            assert_eq!(rows.iter().find(|p| p.key == owner).unwrap().folders, ["QuestieTrace"]);
+            fs::remove_dir_all(first).unwrap();
+            fs::remove_dir_all(second).unwrap();
+        }
+
+        #[test]
+        fn legacy_switch_retired_record_cannot_claim_idless_trace() {
+            check_legacy_switch("legacy-retired", false, "", "folder:QuestieTrace");
+        }
+
+        #[test]
+        fn legacy_switch_retired_record_cannot_claim_curse_trace() {
+            check_legacy_switch("legacy-retired-cf", false, "## X-Curse-Project-ID: 1695789\n", "curse:1695789");
+        }
+
+        #[test]
+        fn legacy_switch_bundle_record_cannot_claim_idless_trace() {
+            check_legacy_switch("legacy-bundle", true, "", "folder:QuestieTrace");
+        }
+
+        #[test]
+        fn legacy_switch_bundle_record_cannot_claim_curse_trace() {
+            check_legacy_switch("legacy-bundle-cf", true, "## X-Curse-Project-ID: 1695789\n", "curse:1695789");
+        }
+
         #[test]
         fn retired_trace_handover_is_local_to_the_selected_game() {
             let first = fixture("retired-first", "");
@@ -3847,6 +3906,76 @@ mod tests {
             fs::remove_dir_all(root).unwrap();
         }
 
+        async fn check_database_hold_after_restart(pin: bool) {
+            let root = std::env::temp_dir().join(format!("af-db-hold-{pin}-{}", std::process::id()));
+            let settings = root.join("settings");
+            let first = root.join("first");
+            let second = root.join("second");
+            for game in [&first, &second] {
+                for name in ["Questie", "QuestieDB"] {
+                    let dir = game.join("Interface/AddOns").join(name);
+                    fs::create_dir_all(&dir).unwrap();
+                    fs::write(dir.join(format!("{name}.toc")), format!("## Title: {name}\n## Version: 1\n")).unwrap();
+                }
+            }
+            let install = first.to_str().unwrap();
+            let addons = addons_dir(install);
+            let local = addons.join("QuestieDB/local.lua");
+            fs::write(&local, "keep this file").unwrap();
+            let mut st = AppState::default();
+            st.select_install(install.into());
+            let asked = [("QuestieDB".into(), fingerprint::folder_fingerprint(&addons.join("QuestieDB")).unwrap())];
+            let hit = FolderMatch { mod_id: 555, file_name: "QuestieDB.zip".into() };
+            sources::curseforge::remember_matches(install, &asked, HashMap::from([("questiedb".into(), hit)]));
+            let rows = scan_packages(&fixture_app(&st)).await.unwrap();
+            let db = rows.iter().find(|p| p.key == "curse:555").unwrap();
+            assert_eq!(db.folders, ["QuestieDB"]);
+            let held = if pin { &mut st.pinned } else { &mut st.ignored };
+            held.insert(db.key.clone());
+            st.save_to(&settings).unwrap();
+
+            // Restart with no lookup result, then switch games and return.
+            sources::curseforge::remember_matches(install, &asked, HashMap::new());
+            let mut st = AppState::load_from(&settings);
+            st.select_install(second.to_str().unwrap().into());
+            st.save_to(&settings).unwrap();
+            let rows = scan_packages(&fixture_app(&st)).await.unwrap();
+            assert_eq!(rows.iter().find(|p| p.key == QUESTIE).unwrap().folders, ["Questie", "QuestieDB"]);
+            let mut st = AppState::load_from(&settings);
+            st.select_install(install.into());
+            st.save_to(&settings).unwrap();
+            let rows = scan_packages(&fixture_app(&st)).await.unwrap();
+            let before = serde_json::to_value(&st).unwrap();
+            let error = install_bundle(&first, &mut st).unwrap_err().to_string();
+            assert_eq!(error, "cannot replace addon folder QuestieDB: it belongs to curse:555");
+            assert_eq!(serde_json::to_value(&st).unwrap(), before);
+            assert_eq!(fs::read_to_string(&local).unwrap(), "keep this file");
+            assert!(fs::read_to_string(addons.join("Questie/Questie.toc")).unwrap().contains("## Version: 1"));
+            assert!(!addons.join("QuestieTrace").exists());
+            let db = rows.iter().find(|p| p.key == "curse:555").unwrap();
+            assert_eq!(db.folders, ["QuestieDB"]);
+            assert_eq!((db.pinned, db.ignored), (pin, !pin));
+            assert!(!db.managed);
+
+            // Releasing the last hold must not leave a permanent ownership claim.
+            st.pinned.remove(&db.key);
+            st.ignored.remove(&db.key);
+            st.save_to(&settings).unwrap();
+            let mut st = AppState::load_from(&settings);
+            install_bundle(&first, &mut st).unwrap();
+            fs::remove_dir_all(root).unwrap();
+        }
+
+        #[tokio::test]
+        async fn pinned_fingerprint_only_questiedb_survives_restart_and_game_switch() {
+            check_database_hold_after_restart(true).await;
+        }
+
+        #[tokio::test]
+        async fn ignored_fingerprint_only_questiedb_survives_restart_and_game_switch() {
+            check_database_hold_after_restart(false).await;
+        }
+
         #[test]
         fn retired_trace_keeps_its_identity_until_the_bundle_is_placed() {
             let root = fixture("handover", "");
@@ -3942,6 +4071,42 @@ mod tests {
             install_bundle(&root, &mut st).unwrap();
             fs::remove_dir_all(root.join("Interface/AddOns/Questie")).unwrap();
             (root, st)
+        }
+
+        fn check_replaced_trace(case: &str, extra: &str, owner: &str) {
+            let (root, st) = missing_primary(case);
+            let addons = root.join("Interface/AddOns");
+            st.save_to(&root).unwrap();
+            // An external uninstall leaves the old record intact. A new folder
+            // at the same path is not the original bundle's detached Trace.
+            fs::remove_dir_all(addons.join("QuestieDB")).unwrap();
+            fs::remove_dir_all(addons.join("QuestieTrace")).unwrap();
+            fixture(case, extra);
+            let mut st = AppState::load_from(&root);
+            let before = serde_json::to_value(&st).unwrap();
+            let error = install_bundle(&root, &mut st).unwrap_err().to_string();
+            assert_eq!(error, format!("cannot replace addon folder QuestieTrace: it belongs to {owner}"));
+            assert!(!addons.join("Questie").exists());
+            assert!(!addons.join("QuestieDB").exists());
+            assert_eq!(serde_json::to_value(&st).unwrap(), before);
+            assert_eq!(fs::read_to_string(addons.join("QuestieTrace/local.lua")).unwrap(), "keep this file");
+
+            // Manually restoring just the primary must not adopt Trace either.
+            add_questie(&root, &mut AppState::default());
+            let rows = build_packages(&st, &catalog::bundled(), &wow::scan_addons(&root));
+            assert_eq!(rows.iter().find(|p| p.key == QUESTIE).unwrap().folders, ["Questie"]);
+            assert_blocked(&root, &mut st, owner);
+            fs::remove_dir_all(root).unwrap();
+        }
+
+        #[test]
+        fn external_removal_then_idless_trace_blocks_reinstall() {
+            check_replaced_trace("replaced-idless", "", "folder:QuestieTrace");
+        }
+
+        #[test]
+        fn external_removal_then_curse_trace_blocks_reinstall() {
+            check_replaced_trace("replaced-curse", "## X-Curse-Project-ID: 1695789\n", "curse:1695789");
         }
 
         #[test]
