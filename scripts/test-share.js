@@ -4,6 +4,8 @@
 "use strict";
 const zlib = require("zlib");
 const s = require("../site/share.js");
+const site = require("./build-site.js");
+const { addons } = require("../catalog/forever.json");
 const mk = (obj) => "AF1:" + zlib.deflateRawSync(Buffer.from(JSON.stringify(obj)), { level: 9 }).toString("base64url");
 const assert = require("assert");
 (async () => {
@@ -39,5 +41,19 @@ const assert = require("assert");
   assert.equal(untrusted.addons[0].name, "");
   assert.equal(untrusted.addons[1].name.length, 80);
   assert.equal(untrusted.addons[1].key.length, 200);
+  // A GitHub releases URL is a manual link. A shared source mustn't override it.
+  const twitch = addons.find(a => a.id === "twitch-emotes-forever");
+  const page = site.addonPage(twitch);
+  assert.ok(page.includes(`<a class="btn" href="${twitch.url}">GitHub</a>`));
+  assert.ok(page.includes(twitch.notice));
+  assert.doesNotMatch(page, /only allows downloads through CurseForge|Install and update it with AddonForge|choose Install/);
+  const row = site.directory().split('href="addons/twitch-emotes-forever.html"')[1].split("</tr>")[0];
+  assert.match(row, /link only[\s\S]*class="c-src">GitHub</);
+  const catalog = JSON.parse(site.sharePage(null).match(/id="catalog-data">(.*?)<\/script>/)[1]);
+  const [shared] = s.rowsFor([{ key: "cat:" + twitch.id, source: { kind: "github", id: "other/repo" } }], catalog);
+  assert.ok(shared.linkOnly);
+  assert.equal(shared.linkLabel, "GitHub");
+  assert.equal(shared.source, null);
+  assert.equal(catalog["leatrix-plus"].label, "CurseForge app");
   console.log("share.js: all checks passed");
 })().catch(e => { console.error(e); process.exit(1); });

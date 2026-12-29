@@ -114,6 +114,7 @@
         // button is usually the Retail build. Its page on this site explains.
         source: entry && !entry.i ? null : sourceLink(a.source),
         linkOnly: entry ? !entry.i : false,
+        linkLabel: entry && !entry.i ? entry.label : null,
       };
     }).sort(function (x, y) { return x.name.localeCompare(y.name); });
   }
@@ -174,8 +175,7 @@
         s.rel = "noopener noreferrer";
         src.appendChild(s);
       } else {
-        // Link-only catalogue addons are on CurseForge; their own page here says how to get them.
-        src.textContent = r.linkOnly ? "CurseForge app" : "No source";
+        src.textContent = r.linkOnly ? (r.linkLabel || "See addon page") : "No source";
       }
       tr.appendChild(name);
       tr.appendChild(src);

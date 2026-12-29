@@ -51,6 +51,10 @@ function sources(e) {
   if (e.wowi) out.push({ label: "WoWInterface", url: `https://www.wowinterface.com/downloads/info${e.wowi}` });
   if (e.tukui) out.push({ label: "TukUI", url: `https://www.tukui.org/download.php?ui=${encodeURIComponent(e.tukui)}` });
   if (e.wago) out.push({ label: "Wago", url: `https://addons.wago.io/addons/${encodeURIComponent(e.wago)}` });
+  // A releases page can be a manual download without being an update source.
+  if (!out.length && https(e.url)) {
+    out.push({ label: /^https:\/\/github\.com\//i.test(e.url) ? "GitHub" : "Project page", url: e.url });
+  }
   return out;
 }
 /** Can AddonForge install it, or does it only link out? */
@@ -251,9 +255,12 @@ function addonPage(e) {
     ["Forever", e.forever === false ? "Not marked as working on Forever yet" : "Works on Forever"],
     ["In packs", packs.map((b) => `<a href="../packs.html#${esc(b.id)}">${esc(b.name)}</a>`).join(", ")],
   ].filter(([, v]) => v);
-  const how = installable(e)
+  const canInstall = installable(e);
+  const how = canInstall
     ? `<p>In AddonForge, open <b>Find addons</b>, search for <b>${esc(e.name)}</b> and choose Install. AddonForge downloads it from ${esc(src[0]?.label || "its source")}.</p>`
-    : `<p>The author only allows downloads through CurseForge's own app, so AddonForge links to it instead of installing it. It still tells you when a new version is out.</p>`;
+    : e.curse_locked
+      ? `<p>The author only allows downloads through CurseForge's own app, so AddonForge links to it instead of installing it. It still tells you when a new version is out.</p>`
+      : `<p>AddonForge can't install or update this addon. See the author's page for instructions.</p>`;
   const body = `
 <p class="crumb"><a href="../addons.html">Addons</a></p>
 <h1>${esc(e.name)}</h1>
@@ -264,7 +271,8 @@ ${e.notice ? `<p class="notice">${esc(e.notice)}</p>` : ""}
 ${how}
 ${src.length ? `<p class="links">${src.map((x) => `<a class="btn" href="${esc(x.url)}">${esc(x.label)}</a>`).join(" ")}</p>` : ""}
 <p class="meta">AddonForge only links here. The files come from the author's own page.</p>`;
-  return page({ title: `${e.name} for WoW: Forever · AddonForge`, desc: `${e.name} for WoW: Forever. ${e.desc || ""} Install and update it with AddonForge, free.`, body, depth: 1, active: "addons.html", url: `addons/${e.id}.html` });
+  const desc = `${e.name} for WoW: Forever. ${e.desc || ""}${canInstall ? " Install and update it with AddonForge, free." : ""}`;
+  return page({ title: `${e.name} for WoW: Forever · AddonForge`, desc, body, depth: 1, active: "addons.html", url: `addons/${e.id}.html` });
 }
 
 function packsPage() {
@@ -290,7 +298,7 @@ function helpPage() {
     ["Which game does it support?", "WoW: Forever, Blizzard's Classic+ client. It finds the <code>_forever_</code> folder by itself; you can also choose the folder in Settings."],
     ["Will it touch my settings?", "No. AddonForge only changes folders inside <code>Interface\\AddOns</code> and never writes to <code>WTF</code>, where your addon settings live. Settings has a button to back <code>WTF</code> up to a zip."],
     ["I used the CurseForge app before. Do I reinstall everything?", "No. Point AddonForge at the same game folder and run Check for updates. It recognises CurseForge installs by their fingerprints."],
-    ["Why does an addon say “link only”?", "Its author only allows downloads through CurseForge's own app. AddonForge respects that and links to the page."],
+    ["Why does an addon say “link only”?", "AddonForge links to the author's page when it can't install an addon. Some authors require the CurseForge app. Some downloads exceed AddonForge's 1 GB unpacked size limit."],
     ["How does AddonForge update itself?", "It checks GitHub for a newer release when it starts and asks before installing it. Updates are signed, and an update that fails the signature check is refused."],
     ["Is it signed?", "Yes. The program and its installer are code-signed by Pocket Forge Studios Ltd, and the update files are also signed with the project's own key. Windows SmartScreen can still warn while the app is new. The source is public, and every release is built from it."],
     ["How do I uninstall it?", "Windows Settings, Apps, AddonForge, Uninstall. Your addons stay where they are. The portable exe can simply be deleted."],
@@ -309,7 +317,12 @@ ${qa.map(([q, a]) => `<section class="qa"><h2>${q}</h2><p>${a}</p></section>`).j
 // is unchanged) to give catalogue addons their real name and page link.
 function sharePage(rel) {
   const data = {};
-  for (const e of cat.addons) if (slugOk(e.id)) data[e.id] = { n: e.name, i: installable(e) };
+  for (const e of cat.addons) {
+    if (!slugOk(e.id)) continue;
+    const entry = { n: e.name, i: installable(e) };
+    if (!entry.i) entry.label = e.curse_locked ? "CurseForge app" : sources(e)[0]?.label;
+    data[e.id] = entry;
+  }
   const get = rel && rel.setup ? esc(rel.setup.browser_download_url) : `${REPO_URL}/releases/latest`;
   const body = `
 <h1>Shared addon list</h1>
@@ -354,7 +367,8 @@ ${urls.map((u) => `  <url><loc>${SITE_URL}${u}</loc></url>`).join("\n")}
 
 // ---- write ----------------------------------------------------------------
 
-(async () => {
+module.exports = { addonPage, directory, sharePage };
+if (require.main === module) (async () => {
   const rel = await latestRelease();
   fs.rmSync(OUT, { recursive: true, force: true });
   fs.mkdirSync(path.join(OUT, "addons"), { recursive: true });

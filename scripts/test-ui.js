@@ -287,11 +287,73 @@ assert.ok(parseFloat(menu.style.right) >= 12, 'Options stay inside the right edg
   await loading;
   assert.equal(element('detail-body').innerHTML, before, 'Closed dialogs ignore late responses');
 
-  // Actionable updates move up without changing the order within each group.
   const addon = (key, name, status, flags = {}) => ({
     key, name, status, folders: [name], source: true, source_label: 'GitHub',
     supports_forever: true, missing_deps: [], installed_version: '1', ...flags,
   });
+
+  // The GitHub releases URL is a manual download, including in Browse details.
+  const twitch = JSON.parse(fs.readFileSync('catalog/forever.json', 'utf8')).addons.find(e => e.id === 'twitch-emotes-forever');
+  context.twitch = twitch;
+  element('browse-sort').value = 'source';
+  run(`catalog = [twitch, {id:'z', name:'Zulu', curse:7, curse_locked:true}]; renderBrowseList();`);
+  assert.equal(run('sortedCatalog([...catalog])[0].id'), 'z', 'GitHub sorts after CurseForge');
+  const twitchRow = run('catalogRowHtml(twitch)');
+  assert.ok(twitchRow.includes(`data-url="${twitch.url}">GitHub</a>`));
+  assert.match(twitchRow, /link only/);
+  assert.doesNotMatch(twitchRow, /CurseForge|data-act="install"/);
+  assert.match(element('browse-list').innerHTML, /CurseForge only/, 'Locked CurseForge entries keep their label');
+  let offerHidden;
+  element('gh-offer').classList.toggle = (name, hidden) => { if (name === 'hidden') offerHidden = hidden; };
+  element('browse-filter').value = twitch.url;
+  run('renderBrowseList()');
+  assert.equal(offerHidden, true);
+  assert.ok(element('browse-list').innerHTML.includes(twitchRow));
+  element('browse-filter').value = 'author/custom';
+  run('renderBrowseList()');
+  assert.equal(offerHidden, false);
+  element('browse-filter').value = '';
+  await run('openDetail(twitch.id)');
+  assert.match(element('detail-meta').innerHTML, /GitHub/);
+  assert.equal(run('entryUrl(detailEntry)'), twitch.url);
+  run('closeDetail()');
+  element('browse-sort').value = 'name';
+  context.manual = addon('cat:' + twitch.id, twitch.name, 'link-only', {
+    source: null, source_url: twitch.url, managed: true, folders: twitch.folders, notice: twitch.notice,
+  });
+  run(`packages = mergeStatus([manual], [{...manual, status:'update', remote_version:'2', source:true}]); renderInstalled();`);
+  assert.match(element('installed-list').innerHTML, /Link only/);
+  assert.ok(element('installed-list').innerHTML.includes(`data-url="${twitch.url}">GitHub</a>`));
+  assert.doesNotMatch(element('installed-list').innerHTML, /CurseForge|data-act="update"/);
+  assert.equal(String(element('stat-updates').textContent), '0');
+  assert.equal(String(element('stat-attention').textContent), '0');
+  run('catalog = []');
+
+  // A single bundle migration removes the retired row and preserves checked results.
+  const questie = addon('cat:questie', 'Questie', 'update');
+  const trace = addon('cat:questie-trace', 'QuestieTrace', 'ok', { folders: ['questietrace'] });
+  const other = addon('other', 'Other', 'update', { remote_version: '2' });
+  const bundle = { ...questie, status: 'ok', installed_version: '2', folders: ['Questie', 'QuestieTrace'] };
+  context.beforeMigration = [questie, trace, other];
+  run('packages = beforeMigration; renderInstalled()');
+  assert.match(element('installed-list').innerHTML, /data-key="cat:questie-trace"/);
+  const migrationStart = invokeCalls.length;
+  invokeReply = (command) => {
+    if (command === 'update_package') return Promise.resolve(bundle);
+    if (command === 'scan') return Promise.resolve([{ ...bundle, status: 'unknown' }, { ...other, status: 'unknown' }]);
+    return Promise.resolve({});
+  };
+  assert.equal(await run('updateOne(packages[0])'), 'updated');
+  assert.equal(invokeCalls.slice(migrationStart).filter(c => c.command === 'scan').length, 1);
+  assert.equal(run('packages.map(p => p.key + "/" + p.status).join()'), 'cat:questie/ok,other/update');
+  assert.doesNotMatch(element('installed-list').innerHTML, /data-key="cat:questie-trace"/);
+  assert.equal(String(element('stat-total').textContent), '2');
+  for (const hold of ['pinned', 'ignored']) {
+    const message = `cannot replace addon folder QuestieTrace: it belongs to cat:questie-trace (${hold})`;
+    assert.equal(run(`explainError(${JSON.stringify(message)})`), `The QuestieTrace addon is ${hold}, so AddonForge left its folder in place.`);
+  }
+
+  // Actionable updates move up without changing the order within each group.
   const batch = [
     addon('normal', 'Alpha', 'ok'),
     addon('pinned', 'Bravo', 'update', { pinned: true, remote_version: '2' }),
@@ -343,9 +405,11 @@ assert.ok(parseFloat(menu.style.right) >= 12, 'Options stay inside the right edg
   assert.deepEqual(invokeCalls.slice(parallelStart).filter(c => c.command === 'update_package').map(c => c.args.key), ['a', 'b', 'c', 'd', 'e']);
   assert.match(element('toast').textContent, /^5 updated/);
   run(`packages = batch; renderInstalled();`);
+  const retryStart = invokeCalls.length;
   invokeReply = () => Promise.resolve({ ...batch[4], status: 'ok', installed_version: '2' });
   await run(`updateOne(packages.find(p => p.key === 'failed'))`);
   assert.equal(run(`visiblePackages().some(p => p.key === 'failed')`), false, 'Successful retry clears the failure');
+  assert.equal(invokeCalls.slice(retryStart).some(c => c.command === 'scan'), false, 'No extra scan without a transfer');
   run(`activeFilter = 'all'; packages = []; renderInstalled();`);
 
   // Reversing remote results restarts pagination, keeps its direction on more,
