@@ -30,9 +30,13 @@ pub struct AppState {
     /// state files still load.
     #[serde(default)]
     pub wago_key: Option<String>,
-    /// Packages we installed ourselves, keyed by package key.
+    /// Packages we installed in `install_path`, keyed by package key. Older
+    /// settings already store this pair, so the selected game keeps its records.
     #[serde(default)]
     pub installed: HashMap<String, Installed>,
+    /// Ownership for the other game folders, restored only on selecting that path.
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    other_installs: HashMap<PathBuf, HashMap<String, Installed>>,
     /// Consider GitHub pre-releases and Wago beta builds when checking.
     #[serde(default)]
     pub allow_prerelease: bool,
@@ -72,6 +76,31 @@ pub fn now_secs() -> u64 {
 }
 
 impl AppState {
+    pub fn select_install(&mut self, path: String) {
+        self.switch_install(Some(path));
+    }
+
+    fn switch_install(&mut self, path: Option<String>) {
+        if let Some(previous) = self.install_path.take().filter(|_| !self.installed.is_empty()) {
+            self.other_installs.insert(previous.into(), std::mem::take(&mut self.installed));
+        }
+        self.installed = path.as_deref().and_then(|p| self.other_installs.remove(Path::new(p))).unwrap_or_default();
+        self.install_path = path;
+    }
+
+    /// A different copy may have switched games while an archive was being
+    /// placed. Commit the result to the original game without changing selection.
+    pub fn change_install(&mut self, path: &str, change: impl FnOnce(&mut Self)) {
+        if self.install_path.as_deref() == Some(path) {
+            change(self);
+            return;
+        }
+        let current = self.install_path.clone();
+        self.select_install(path.to_string());
+        change(self);
+        self.switch_install(current);
+    }
+
     /// `%APPDATA%\AddonForge`. `ADDONFORGE_STATE_DIR` overrides it so tests and
     /// screenshots can use a throwaway profile without touching the real one.
     pub fn dir() -> PathBuf {
@@ -94,7 +123,14 @@ impl AppState {
     /// Current settings, else the last good copy, else empty.
     pub fn load_from(dir: &Path) -> Self {
         let read = |p: PathBuf| -> Option<Self> { serde_json::from_slice(&fs::read(p).ok()?).ok() };
-        read(dir.join("state.json")).or_else(|| read(dir.join("state.json.bak"))).unwrap_or_default()
+        let mut st = read(dir.join("state.json")).or_else(|| read(dir.join("state.json.bak"))).unwrap_or_default();
+        // Older CLI selections could be relative to a different working directory.
+        // Don't grant their records to whichever game happens to be here today.
+        if !st.install_path.as_deref().is_some_and(|p| Path::new(p).is_absolute()) {
+            st.install_path = None;
+            st.installed.clear();
+        }
+        st
     }
 
     /// Exclusive lock on the settings folder, shared by every copy of the app.
@@ -141,6 +177,22 @@ mod recovery_tests {
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn a_relative_legacy_selection_cannot_identify_a_game_after_restart() {
+        let dir = scratch("relative-game");
+        let mut st = AppState::default();
+        st.install_path = Some("./_forever_".into());
+        st.installed.insert("cat:questie-trace".into(), Installed::default());
+        st.pinned.insert("cat:questie-trace".into());
+        st.save_to(&dir).unwrap();
+        let mut loaded = AppState::load_from(&dir);
+        assert!(loaded.install_path.is_none());
+        loaded.select_install(dir.join("_forever_").to_str().unwrap().into());
+        assert!(loaded.installed.is_empty());
+        assert!(loaded.pinned.contains("cat:questie-trace"));
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

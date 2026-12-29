@@ -11,6 +11,7 @@
 use super::Remote;
 use serde::Deserialize;
 use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -315,16 +316,27 @@ struct FpResult {
     exact_matches: Vec<FpMatch>,
 }
 
-/// Folder name (lowercase) -> match, from the last fingerprint lookup. Memory
-/// only, never written anywhere, gone when the app closes.
-fn folder_matches() -> &'static Mutex<HashMap<String, FolderMatch>> {
-    static M: OnceLock<Mutex<HashMap<String, FolderMatch>>> = OnceLock::new();
+/// A match applies only to this game's copy of the folder. Memory only,
+/// never written anywhere, gone when the app closes.
+fn folder_matches() -> &'static Mutex<HashMap<PathBuf, FolderMatch>> {
+    static M: OnceLock<Mutex<HashMap<PathBuf, FolderMatch>>> = OnceLock::new();
     M.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
 /// What the last lookup said about this folder, if anything.
-pub fn folder_match(folder: &str) -> Option<FolderMatch> {
-    folder_matches().lock().ok()?.get(&folder.to_ascii_lowercase()).cloned()
+pub fn folder_match(install: &str, folder: &str) -> Option<FolderMatch> {
+    let key = Path::new(install).join(folder.to_ascii_lowercase());
+    folder_matches().lock().ok()?.get(&key).cloned()
+}
+
+pub(crate) fn remember_matches(install: &str, folders: &[(String, u32)], found: HashMap<String, FolderMatch>) {
+    if let Ok(mut map) = folder_matches().lock() {
+        let root = Path::new(install);
+        for (folder, _) in folders {
+            map.remove(&root.join(folder.to_ascii_lowercase()));
+        }
+        map.extend(found.into_iter().map(|(name, hit)| (root.join(name), hit)));
+    }
 }
 
 /// Turn the API's answer into folder -> match. Only exact matches count, and a
@@ -355,7 +367,7 @@ fn matches_from(result: FpResult, asked: &[(String, u32)]) -> HashMap<String, Fo
 /// Ask CurseForge which projects these folders came from: ONE request for the
 /// lot. `folders` is (folder name, fingerprint). Replaces the remembered answer
 /// for every folder asked about; returns how many matched.
-pub async fn match_fingerprints(client: &reqwest::Client, folders: &[(String, u32)]) -> anyhow::Result<usize> {
+pub async fn match_fingerprints(client: &reqwest::Client, install: &str, folders: &[(String, u32)]) -> anyhow::Result<usize> {
     if folders.is_empty() {
         return Ok(0);
     }
@@ -372,12 +384,7 @@ pub async fn match_fingerprints(client: &reqwest::Client, folders: &[(String, u3
     let r: Data<FpResult> = resp.error_for_status()?.json().await?;
     let found = matches_from(r.data, folders);
     let n = found.len();
-    if let Ok(mut map) = folder_matches().lock() {
-        for (folder, _) in folders {
-            map.remove(&folder.to_ascii_lowercase());
-        }
-        map.extend(found);
-    }
+    remember_matches(install, folders, found);
     Ok(n)
 }
 
