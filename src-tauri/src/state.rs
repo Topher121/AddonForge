@@ -30,10 +30,12 @@ pub struct AppState {
     /// state files still load.
     #[serde(default)]
     pub wago_key: Option<String>,
-    /// Packages we installed in `install_path`, keyed by package key. Older
-    /// settings already store this pair, so the selected game keeps its records.
+    /// Packages we installed in the selected game, keyed by package key.
     #[serde(default)]
     pub installed: HashMap<String, Installed>,
+    /// The game whose records are in `installed`, independent of the selection.
+    #[serde(default)]
+    installed_for: Option<String>,
     /// Ownership for the other game folders, restored only on selecting that path.
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     other_installs: HashMap<PathBuf, HashMap<String, Installed>>,
@@ -85,6 +87,7 @@ impl AppState {
             self.other_installs.insert(previous.into(), std::mem::take(&mut self.installed));
         }
         self.installed = path.as_deref().and_then(|p| self.other_installs.remove(Path::new(p))).unwrap_or_default();
+        self.installed_for = path.clone();
         self.install_path = path;
     }
 
@@ -128,8 +131,18 @@ impl AppState {
         // Don't grant their records to whichever game happens to be here today.
         if !st.install_path.as_deref().is_some_and(|p| Path::new(p).is_absolute()) {
             st.install_path = None;
+        }
+        // Older selectors changed the path without changing the ownership map.
+        // A separate map for another game identifies settings already written
+        // by the per-game selector before it recorded the active owner explicitly.
+        let scoped = match &st.installed_for {
+            Some(owner) => st.install_path.as_ref() == Some(owner),
+            None => !st.other_installs.is_empty(),
+        };
+        if st.install_path.is_none() || !scoped {
             st.installed.clear();
         }
+        st.installed_for = st.install_path.clone();
         st
     }
 

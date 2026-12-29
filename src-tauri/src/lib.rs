@@ -2037,6 +2037,16 @@ fn lock_for_removal(install: &str, cat: &Catalog) -> Result<(std::fs::File, AppS
     Ok((lock, saved, packages))
 }
 
+// A scan can recognise a package even when its legacy records could not be
+// tied to this game. Only folders claimed here may be permanently deleted.
+fn owned_folders(saved: &AppState, pkg: &Package) -> Vec<String> {
+    let Some(owned) = saved.installed.get(&pkg.key) else { return Vec::new() };
+    pkg.folders.iter()
+        .filter(|f| owned.folders.iter().any(|o| o.eq_ignore_ascii_case(f)))
+        .cloned()
+        .collect()
+}
+
 #[tauri::command]
 async fn remove_package(
     app: State<'_, Shared>,
@@ -2050,13 +2060,7 @@ async fn remove_package(
     let (lock, saved, pkgs) = tokio::task::spawn_blocking(move || lock_for_removal(&target, &cat))
         .await.map_err(err)??;
     let pkg = pkgs.iter().find(|p| p.key == key).ok_or("Addon not found")?;
-    let owned = saved.installed.get(&key).map(|i| i.folders.clone()).unwrap_or_default();
-    let to_remove: Vec<String> = pkg
-        .folders
-        .iter()
-        .filter(|f| owned.iter().any(|o| o.eq_ignore_ascii_case(f)))
-        .cloned()
-        .collect();
+    let to_remove = owned_folders(&saved, pkg);
     if to_remove.is_empty() {
         // Nothing of this addon was put there by us, so it is not ours to
         // delete outright: it goes to the Recycle Bin, and only when the
@@ -2731,10 +2735,14 @@ pub fn cli(args: &[String]) -> i32 {
                 let key = args.get(1).ok_or("usage: remove <package key>")?;
                 let install = current_install(&app).await?;
                 let cat = catalog_cached(&app).await;
-                let (lock, _, pkgs) = lock_for_removal(&install, &cat)?;
+                let (lock, saved, pkgs) = lock_for_removal(&install, &cat)?;
                 let pkg = pkgs.iter().find(|p| &p.key == key).ok_or("no such package")?;
+                let to_remove = owned_folders(&saved, pkg);
+                if to_remove.is_empty() {
+                    return Err("That addon is not recorded as installed in this game, so nothing was removed".into());
+                }
                 let dir = addons_dir(&install);
-                let gone = install::remove_folders_locked(&dir, &pkg.folders).map_err(err)?;
+                let gone = install::remove_folders_locked(&dir, &to_remove).map_err(err)?;
                 let key_owned = key.clone();
                 change_install_settings(&app, &install, |st| {
                     forget_removed_components(st, &gone);
