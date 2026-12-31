@@ -334,7 +334,7 @@ function renderInstalled() {
           // so it never offers Install or Update.
           const canUpdate = p.source && !["no-key", "curse-only", "curse-update", "link-only"].includes(p.status);
           const retry = failedUpdate(p);
-          const btnLabel = retry ? "Retry" : p.status === "update" ? "Update" : p.managed ? "Reinstall" : "Install";
+          const btnLabel = retry ? "Retry" : p.status === "update" ? "Update" : p.managed || p.recorded ? "Reinstall" : "Install";
           const noteCls = p.status === "error" ? "note err" : p.status === "curse-update" ? "note warn" : "note";
           const notice = p.notice ? `<div class="note warn">${esc(p.notice)}</div>` : "";
           const edition = p.wrong_edition ? `<div class="note warn">These files are for ${esc(p.wrong_edition)}, so the game won't load them. Remove it and install the version for your game.</div>` : "";
@@ -477,9 +477,12 @@ $("installed-list").addEventListener("click", async (e) => {
   if (act === "remove") {
     // AddonForge did not put this one there, so the removal is reversible.
     const bin = settings?.recycle_label || "Recycle Bin";
+    const why = p.recorded
+      ? `Its files have changed since an older AddonForge installed <b>${esc(p.name)}</b>, or came from somewhere else.`
+      : `AddonForge didn't install <b>${esc(p.name)}</b>.`;
     const ok = p.managed
       ? await confirmModal(`<p>Remove <b>${esc(p.name)}</b>?</p><p class="muted">Deletes: ${esc(p.folders.join(", "))}.<br>Your saved settings for it (in WTF) are left alone.</p>`, "Remove")
-      : await confirmModal(`<p>AddonForge didn't install <b>${esc(p.name)}</b>.</p><p class="muted">Move ${esc(p.folders.join(", "))} to the ${esc(bin)}? Your saved settings for it (in WTF) are kept.</p>`, `Move to ${bin}`);
+      : await confirmModal(`<p>${why}</p><p class="muted">Move ${esc(p.folders.join(", "))} to the ${esc(bin)}? Your saved settings for it (in WTF) are kept.</p>`, `Move to ${bin}`);
     if (!ok) return;
     setBusy(true);
     try {
@@ -499,7 +502,7 @@ function explainError(err) {
   if (s.startsWith("SAFETY:")) return s.replace("SAFETY: refused, ", "Refused for safety: ");
   const conflict = s.match(/^cannot replace addon folder (.+?): it belongs to [^\r\n]+?(?: \((pinned|ignored)\))?$/);
   if (conflict?.[2]) return `The ${conflict[1]} addon is ${conflict[2]}, so AddonForge left its folder in place.`;
-  if (conflict) return `The ${conflict[1]} folder is treated as a separate addon, so AddonForge left it in place.`;
+  if (conflict) return `The ${conflict[1]} folder is treated as a separate addon, so AddonForge left it in place. If you don't need that copy, remove it from the list and try again.`;
   return s;
 }
 

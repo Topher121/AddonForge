@@ -388,10 +388,85 @@ pub fn place(
     place_locked(zip_path, addons_dir, protected_folders, false)
 }
 
+/// Extraction gives every file the current time and the record is written right
+/// after placement, so an untouched folder's files all date from the minutes
+/// before it. Anything added, edited or put there separately does not.
+pub fn unchanged_since(dir: &Path, installed_at: u64) -> bool {
+    const LONGEST_INSTALL: u64 = 15 * 60;
+    const CLOCK_STEP: u64 = 2; // FAT drives round file times
+    if fs::symlink_metadata(dir).map_or(true, |m| m.file_type().is_symlink()) {
+        return false;
+    }
+    own_files(dir).is_ok_and(|files| !files.is_empty() && files.iter().all(|file| {
+        file.metadata().and_then(|m| m.modified()).ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .is_some_and(|t| (installed_at.saturating_sub(LONGEST_INSTALL)..=installed_at.saturating_add(CLOCK_STEP)).contains(&t.as_secs()))
+    }))
+}
+
+/// Every file inside, leaving out links and what they lead to: ForeverSVFix
+/// links SavedVariables into addon folders, and those files change all the time.
+fn own_files(dir: &Path) -> std::io::Result<Vec<fs::DirEntry>> {
+    let (mut files, mut dirs) = (Vec::new(), vec![dir.to_path_buf()]);
+    while let Some(dir) = dirs.pop() {
+        for entry in fs::read_dir(dir)? {
+            let entry = entry?;
+            let kind = entry.file_type()?;
+            if kind.is_dir() && !kind.is_symlink() {
+                dirs.push(entry.path());
+            } else if kind.is_file() {
+                files.push(entry);
+            }
+        }
+    }
+    Ok(files)
+}
+
+/// One digest for the names and contents of a folder's files, bar its marker.
+fn contents_digest(dir: &Path, marker: &str) -> std::io::Result<String> {
+    use sha2::{Digest, Sha256};
+    let mut files: Vec<(String, PathBuf)> = own_files(dir)?.iter()
+        .map(fs::DirEntry::path)
+        .map(|p| (p.strip_prefix(dir).unwrap_or(&p).to_string_lossy().replace('\\', "/").to_ascii_lowercase(), p))
+        .filter(|(name, _)| name != marker)
+        .collect();
+    files.sort();
+    let mut all = Sha256::new();
+    for (name, path) in files {
+        let mut one = Sha256::new();
+        std::io::copy(&mut fs::File::open(path)?, &mut one)?;
+        all.update(name.as_bytes());
+        all.update([0]);
+        all.update(one.finalize());
+    }
+    Ok(format!("{:x}", all.finalize()))
+}
+
+/// Mark the QuestieTrace folder of an extracted bundle. The marker file goes when
+/// the folder does; the digest shows when other files were unpacked over it.
+fn mark_trace(dir: &Path) -> std::io::Result<String> {
+    let id = unique();
+    let name = format!(".addonforge-{id}");
+    fs::File::create_new(dir.join(&name))?;
+    Ok(format!("{id}:{}", contents_digest(dir, &name)?))
+}
+
+/// Does this folder still hold exactly what `mark_trace` saw?
+pub fn trace_unchanged(dir: &Path, mark: &str) -> bool {
+    let Some((id, digest)) = mark.split_once(':') else { return false };
+    if id.is_empty() || !id.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-') {
+        return false;
+    }
+    let name = format!(".addonforge-{id}");
+    fs::symlink_metadata(dir.join(&name)).is_ok_and(|m| m.is_file() && m.len() == 0)
+        && contents_digest(dir, &name).is_ok_and(|now| now == digest)
+}
+
 /// What an install put in place.
 #[derive(Debug, Default)]
 pub struct Placed {
     pub folders: Vec<String>,
+    /// For `trace_unchanged`, when this was a bundle with its own QuestieTrace.
     pub questie_trace_marker: Option<String>,
     /// Helper scripts left out by the safety scan (relative zip paths).
     pub skipped: Vec<String>,
@@ -457,10 +532,7 @@ pub fn place_locked(
         let mut questie_trace_marker = None;
         if mark_questie_bundle && targets.contains("questie") {
             if let Some((trace, _)) = sources.iter().find(|(_, name)| name.eq_ignore_ascii_case("QuestieTrace")) {
-                let id = unique();
-                fs::File::create_new(trace.join(format!(".addonforge-{id}")))
-                    .context("could not mark the bundled QuestieTrace")?;
-                questie_trace_marker = Some(id);
+                questie_trace_marker = Some(mark_trace(trace).context("could not mark the bundled QuestieTrace")?);
             }
         }
         let mut moved: Vec<(PathBuf, PathBuf)> = Vec::new(); // (target, backup)
@@ -518,15 +590,24 @@ pub struct ZipPlan {
     pub skipped: Vec<String>,
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn local_zip(path: &Path, addons: &Path, approved: Option<&ZipPlan>) -> anyhow::Result<ZipPlan> {
-    local_zip_inner(path, addons, approved, None)
+    let _lock = lock_addons(addons)?;
+    local_zip_inner(path, addons, approved, None).map(|(plan, _)| plan)
+}
+
+/// Install a ZIP the user approved in the preview. The caller holds the addons
+/// lock until the ownership records are saved, as for a download.
+pub fn install_local_zip_locked(path: &Path, addons: &Path, approved: &ZipPlan) -> anyhow::Result<Placed> {
+    local_zip_inner(path, addons, Some(approved), None).map(|(_, placed)| placed)
 }
 
 /// Preview a ZIP and also read each addon folder's TOCs, so the caller can say
 /// whether the download is for the selected game before anything installs.
 pub fn preview_local_zip(path: &Path, addons: &Path) -> anyhow::Result<(ZipPlan, Vec<crate::wow::AddonFolder>)> {
     let mut tocs = Vec::new();
-    let plan = local_zip_inner(path, addons, None, Some(&mut tocs))?;
+    let _lock = lock_addons(addons)?;
+    let (plan, _) = local_zip_inner(path, addons, None, Some(&mut tocs))?;
     Ok((plan, tocs))
 }
 
@@ -535,16 +616,15 @@ fn local_zip_inner(
     addons: &Path,
     approved: Option<&ZipPlan>,
     mut tocs: Option<&mut Vec<crate::wow::AddonFolder>>,
-) -> anyhow::Result<ZipPlan> {
+) -> anyhow::Result<(ZipPlan, Placed)> {
     use sha2::{Digest, Sha256};
     use std::io::Read;
     if !path.extension().is_some_and(|e| e.eq_ignore_ascii_case("zip")) {
         anyhow::bail!("Choose a downloaded .zip file");
     }
-    let _lock = lock_addons(addons)?;
     let work = addons.join(TMP_DIR).join(unique());
     fs::create_dir_all(&work)?;
-    let result = (|| -> anyhow::Result<ZipPlan> {
+    let result = (|| -> anyhow::Result<(ZipPlan, Placed)> {
         let copy = work.join("download.zip");
         let mut input = fs::File::open(path)?.take(512 * 1024 * 1024 + 1);
         let mut output = fs::File::create(&copy)?;
@@ -582,11 +662,13 @@ fn local_zip_inner(
         }
         folders.sort();
         let plan = ZipPlan { digest: format!("{:x}", hash.finalize()), folders, skipped: scan.skipped };
+        let mut placed = Placed::default();
         if let Some(approved) = approved {
             if approved != &plan { anyhow::bail!("The ZIP or installed folders changed. Preview the ZIP again before installing."); }
-            place_locked(&copy, addons, &HashMap::new(), false)?;
+            // Only a ZIP with Questie itself gets the bundle's marker.
+            placed = place_locked(&copy, addons, &HashMap::new(), true)?;
         }
-        Ok(plan)
+        Ok((plan, placed))
     })();
     let _ = fs::remove_dir_all(&work);
     result

@@ -539,6 +539,18 @@ assert.ok(parseFloat(menu.style.right) >= 12, 'Options stay inside the right edg
   assert.equal(JSON.stringify(invokeCalls.find((c) => c.command === 'remove_package').args), '{"key":"h","recycle":true}');
   assert.match(element('toast').textContent, /Moved HealBot to the Recycle Bin/);
 
+  // One an older build recorded was installed by AddonForge, so don't deny it.
+  run(`packages = [{key:'r',name:'MyDemo',folders:['MyDemo'],source:{kind:'github',id:'someone/MyDemo'},source_label:'GitHub',status:'ok',supports_forever:true,missing_deps:[],managed:false,recorded:true}]; renderInstalled();`);
+  assert.match(element('installed-list').innerHTML, />Reinstall</);
+  const removingRecorded = clickAction('r', 'remove');
+  assert.doesNotMatch(element('modal-text').innerHTML, /didn't install/);
+  assert.match(element('modal-text').innerHTML, /changed since an older AddonForge installed <b>MyDemo/);
+  assert.equal(element('modal-yes').textContent, 'Move to Recycle Bin');
+  element('modal-yes').onclick();
+  await removingRecorded;
+  assert.match(element('toast').textContent, /Moved MyDemo to the Recycle Bin/);
+  assert.match(run(`explainError('cannot replace addon folder QuestieTrace: it belongs to folder:QuestieTrace')`), /separate addon.*remove it from the list and try again/);
+
   // An addon it did install keeps the plain delete wording.
   run(`packages = [{key:'m',name:'Mine',folders:['Mine'],source_label:'GitHub',status:'ok',supports_forever:true,missing_deps:[],managed:true}]; renderInstalled();`);
   const removingMine = clickAction('m', 'remove');
