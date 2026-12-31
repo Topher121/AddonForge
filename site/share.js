@@ -104,8 +104,12 @@
 
   /** One display row per addon: catalogue entries use the catalogue's own name and page. */
   function rowsFor(addons, catalog) {
+    var legacy = new Map();
+    Object.keys(catalog).forEach(function (id) {
+      if (catalog[id].legacyKey) legacy.set(catalog[id].legacyKey, id);
+    });
     return addons.map(function (a) {
-      var id = a.key.indexOf("cat:") === 0 ? a.key.slice(4) : "";
+      var id = a.key.indexOf("cat:") === 0 ? a.key.slice(4) : legacy.get(a.key.toLowerCase());
       var entry = id && Object.prototype.hasOwnProperty.call(catalog, id) ? catalog[id] : null;
       return {
         name: entry ? entry.n : (a.name || "(no name)"),
@@ -114,6 +118,7 @@
         // button is usually the Retail build. Its page on this site explains.
         source: entry && !entry.i ? null : sourceLink(a.source),
         linkOnly: entry ? !entry.i : false,
+        linkLabel: entry && !entry.i ? entry.label : null,
       };
     }).sort(function (x, y) { return x.name.localeCompare(y.name); });
   }
@@ -174,8 +179,7 @@
         s.rel = "noopener noreferrer";
         src.appendChild(s);
       } else {
-        // Link-only catalogue addons are on CurseForge; their own page here says how to get them.
-        src.textContent = r.linkOnly ? "CurseForge app" : "No source";
+        src.textContent = r.linkOnly ? (r.linkLabel || "See addon page") : "No source";
       }
       tr.appendChild(name);
       tr.appendChild(src);

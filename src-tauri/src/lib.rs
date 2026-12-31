@@ -17,7 +17,7 @@ use catalog::{Catalog, CatalogEntry, Stats};
 use serde::{Deserialize, Serialize};
 use sources::{normalize_version, Remote, ResolveOpts, Source};
 use state::{AppState, Installed};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tauri::State;
@@ -83,6 +83,9 @@ pub struct Package {
     pub forever_interface: Option<u32>,
     /// True when AddonForge installed this itself (exact version known).
     pub managed: bool,
+    /// True when an older build recorded this addon but its files can't be shown
+    /// to be the ones that build installed.
+    pub recorded: bool,
     pub pinned: bool,
     pub ignored: bool,
     pub missing_deps: Vec<MissingDep>,
@@ -92,7 +95,7 @@ pub struct Package {
     pub remote_forever: Option<bool>,
     pub remote_prerelease: bool,
     pub update_available: bool,
-    /// ok | update | curse-update | unknown | curse-only | no-source | no-key | error | checking
+    /// ok | update | curse-update | unknown | curse-only | link-only | no-source | no-key | error | checking
     pub status: String,
     pub note: String,
     /// Helper scripts the last install left out (only set on install results).
@@ -138,11 +141,33 @@ fn addons_dir(install: &str) -> PathBuf {
     Path::new(install).join("Interface").join("AddOns")
 }
 
+// A GitHub URL without a listed source is for the user to open. Twitch Emotes,
+// for example, unpacks beyond the archive safety limit.
+fn github_link_only(e: &CatalogEntry) -> bool {
+    e.github.is_none() && e.curse.is_none() && e.wowi.is_none() && e.tukui.is_none()
+        && e.wago.is_none() && e.url.as_deref().is_some_and(|url| url.starts_with("https://github.com/"))
+}
+
+// Pasted repositories and older shared lists can still name a withdrawn source.
+fn check_catalog_download(cat: &Catalog, src: &Source) -> Result<(), String> {
+    let Source::Github(repo) = src else { return Ok(()) };
+    if let Some(entry) = cat.addons.iter().find(|e| {
+        github_link_only(e) && e.url.as_deref().and_then(sources::parse_github_repo)
+            .is_some_and(|r| r.eq_ignore_ascii_case(repo))
+    }) {
+        return Err(entry.notice.clone().unwrap_or_else(|| format!("Get {} from its GitHub page", entry.name)));
+    }
+    Ok(())
+}
+
 fn pick_source(
     entry: Option<&CatalogEntry>,
     f: &AddonFolder,
     managed: Option<&Installed>,
 ) -> Option<Source> {
+    if entry.is_some_and(github_link_only) {
+        return None;
+    }
     // What we installed it from wins: it's what the user chose. Wago is the
     // exception since build 25: its updater keys went Patreon-only, so a
     // package once installed from Wago falls through to any other source.
@@ -218,6 +243,22 @@ fn build_packages(st: &AppState, cat: &Catalog, folders: &[AddonFolder]) -> Vec<
         }
     }
 
+    // Nothing on disk says a held CurseForge project is this QuestieDB, but it
+    // could be, so keep the database separate rather than risk the hold.
+    let held_db: Vec<AddonFolder>;
+    let folders = match unplaced_db_hold(st, cat, folders) {
+        Some(id) => {
+            held_db = folders.iter().cloned().map(|mut f| {
+                if f.folder.eq_ignore_ascii_case("QuestieDB") {
+                    f.curse = Some(id);
+                }
+                f
+            }).collect();
+            &held_db[..]
+        }
+        None => folders,
+    };
+
     // Folders we installed ourselves are authoritative: they stay with their package.
     let mut managed_folder: HashMap<String, &str> = HashMap::new();
     for (key, rec) in &st.installed {
@@ -225,23 +266,55 @@ fn build_packages(st: &AppState, cat: &Catalog, folders: &[AddonFolder]) -> Vec<
             managed_folder.insert(f.to_ascii_lowercase(), key.as_str());
         }
     }
+    for (key, rec) in &st.unverified {
+        for f in rec.folders.iter().filter(|f| unverified_claim(st, cat, key, rec, f)) {
+            managed_folder.entry(f.to_ascii_lowercase()).or_insert(key.as_str());
+        }
+    }
     let on_disk: HashMap<String, &AddonFolder> =
         folders.iter().map(|f| (f.folder.to_ascii_lowercase(), f)).collect();
+    let questie = cat.addons.iter().find(|e| e.id == "questie");
     // Issue #8: CurseForge publishes QuestieDB as its own project, ahead of the
     // GitHub bundle. A QuestieDB that came from CurseForge (and that we did not
     // install) is checked as itself, and Questie then updates from CurseForge
     // too, because the GitHub bundle would overwrite the separate QuestieDB.
     let questie_db_split = !managed_folder.contains_key("questiedb")
         && on_disk.get("questiedb").and_then(|f| f.curse).is_some_and(|id| {
-            Some(id) != cat.addons.iter().find(|e| e.id == "questie").and_then(|e| e.curse)
+            Some(id) != questie.and_then(|e| e.curse)
         });
+    // An independent Trace can reuse a recorded path, with or without source IDs.
+    let recorded_questie = managed_folder.get("questie").copied();
+    let bundled_trace = on_disk.contains_key("questie")
+        && managed_folder.get("questietrace").is_none_or(|owner| Some(*owner) == recorded_questie)
+        && on_disk.get("questietrace").is_some_and(|f| original_trace(st, &f.folder));
+    // A hold on a component's own row outlives whatever gave that row its key,
+    // including the catalogue entry QuestieTrace had before Questie shipped it.
+    let held_component = |f: &AddonFolder| -> Option<String> {
+        if !questie_component(&f.folder) || managed_folder.contains_key(&f.folder.to_ascii_lowercase()) {
+            return None;
+        }
+        let retired = f.folder.eq_ignore_ascii_case("QuestieTrace").then(|| RETIRED_TRACE.to_string());
+        retired.into_iter().chain([format!("folder:{}", f.folder)]).find(|key| st.held(key))
+    };
+    let separate_component = |f: &AddonFolder| {
+        (!bundled_trace && f.folder.eq_ignore_ascii_case("QuestieTrace"))
+            || (f.folder.eq_ignore_ascii_case("QuestieDB")
+                && (!on_disk.contains_key("questie") || held_component(f).is_some()))
+    };
+    // A component can fingerprint as the whole bundle even after Questie is gone.
+    let folder_curse = |f: &AddonFolder| f.curse.filter(|&id| {
+        !separate_component(f) || Some(id) != questie.and_then(|e| e.curse)
+    });
 
     // First pass: direct keys (managed / catalogue / ids / standalone).
     let direct_key = |f: &AddonFolder| -> (String, Option<&CatalogEntry>) {
         let folder_name = f.folder.to_ascii_lowercase();
-        let managed_owner = managed_folder.get(&folder_name).copied();
+        // A leftover component must not resurrect a missing Questie.
+        let managed_owner = managed_folder.get(&folder_name).copied().filter(|&key| {
+            !separate_component(f) || (key != "cat:questie" && Some(key) != recorded_questie)
+        });
         let questie_db = f.folder.eq_ignore_ascii_case("QuestieDB");
-        let questie_owner = managed_folder.get("questie").copied().unwrap_or("cat:questie");
+        let questie_owner = recorded_questie.unwrap_or("cat:questie");
         let cat_entry = by_folder
             .get(&folder_name)
             .copied()
@@ -253,8 +326,9 @@ fn build_packages(st: &AppState, cat: &Catalog, folders: &[AddonFolder]) -> Vec<
                     && managed_owner.unwrap_or(questie_owner) == questie_owner
             ))
             .or_else(|| f.wago.as_deref().and_then(|w| by_wago.get(w).copied()))
-            .or_else(|| f.curse.and_then(|c| by_curse.get(&c).copied()))
-            .or_else(|| f.wowi.and_then(|i| by_wowi.get(&i).copied()));
+            .or_else(|| folder_curse(f).and_then(|c| by_curse.get(&c).copied()))
+            .or_else(|| f.wowi.and_then(|i| by_wowi.get(&i).copied()))
+            .filter(|e| e.id != "questie" || !separate_component(f));
         if let Some(k) = managed_owner {
             let entry = k
                 .strip_prefix("cat:")
@@ -262,15 +336,24 @@ fn build_packages(st: &AppState, cat: &Catalog, folders: &[AddonFolder]) -> Vec<
                 .or(cat_entry);
             return (k.to_string(), entry);
         }
-        let key = if questie_db && cat_entry.is_some_and(|e| e.id == "questie") {
+        if separate_component(f) && !folder_curse(f).is_some_and(|id| st.held(&format!("curse:{id}"))) {
+            if let Some(key) = held_component(f) {
+                return (key, None);
+            }
+        }
+        let key = if questie_component(&f.folder) && cat_entry.is_some_and(|e| e.id == "questie") {
             questie_owner.to_string()
         } else if let Some(e) = cat_entry {
             format!("cat:{}", e.id)
-        } else if let Some(w) = &f.wago {
+        } else if let Some(w) = f.wago.as_ref().filter(|w| {
+            !separate_component(f) || Some(*w) != questie.and_then(|e| e.wago.as_ref())
+        }) {
             format!("wago:{w}")
-        } else if let Some(i) = f.wowi {
+        } else if let Some(i) = f.wowi.filter(|&id| {
+            !separate_component(f) || Some(id) != questie.and_then(|e| e.wowi)
+        }) {
             format!("wowi:{i}")
-        } else if let Some(c) = f.curse {
+        } else if let Some(c) = folder_curse(f) {
             format!("curse:{c}")
         } else {
             format!("folder:{}", f.folder)
@@ -312,6 +395,7 @@ fn build_packages(st: &AppState, cat: &Catalog, folders: &[AddonFolder]) -> Vec<
     }
     let has_package_owner = |key: &str, folder: &AddonFolder| {
         !key.starts_with("folder:")
+            || separate_component(folder)
             || managed_folder.contains_key(&folder.folder.to_ascii_lowercase())
     };
     // Resolve existing module ownership before adopting required dependencies.
@@ -408,17 +492,28 @@ fn build_packages(st: &AppState, cat: &Catalog, folders: &[AddonFolder]) -> Vec<
                 .copied())
             .unwrap();
         let managed = st.installed.get(&key);
-        let name = entry
-            .map(|e| e.name.clone())
-            .unwrap_or_else(|| primary.title.clone());
-        let installed_version = managed.map(|m| m.version.clone()).filter(|v| !v.is_empty())
+        // An unverified record still knows which source the user chose.
+        let recorded = managed.or_else(|| st.unverified.get(&key).filter(|rec| fs.iter().any(|f| rec.claims(&f.folder))));
+        let name = match entry {
+            Some(e) => e.name.clone(),
+            None if separate_component(primary) && primary.title.eq_ignore_ascii_case("Questie") =>
+                primary.folder.clone(),
+            None => primary.title.clone(),
+        };
+        // Its version may be another game's, so the addon's own number outranks it.
+        let outdated = |recorded: &str| managed.is_none() && primary.version.as_deref().map(normalize_version)
+            .is_some_and(|v| v.starts_with(|c: char| c.is_ascii_digit()) && !recorded.to_ascii_lowercase().contains(&v));
+        let installed_version = recorded.map(|m| m.version.clone()).filter(|v| !v.is_empty() && !outdated(v))
             .or_else(|| entry.filter(|e| e.group_required_dependencies).and_then(|_| primary.version.clone()))
             .or_else(|| fs.iter().find_map(|f| f.version.clone()))
             .filter(|v| !v.is_empty() && !v.starts_with('@'));
-        let source = pick_source(entry, primary, managed)
-            .or_else(|| fs.iter().find_map(|f| pick_source(None, f, None)));
+        // The catalogue's link-only rule applies to every folder's TOC.
+        let source = pick_source(entry, primary, recorded)
+            .or_else(|| fs.iter().find_map(|f| pick_source(entry, f, None)))
+            // A TOC link or fingerprint for the bundle isn't a component updater.
+            .filter(|s| !separate_component(primary) || !questie.is_some_and(|e| entry_offers(e, s)));
         let source = match entry {
-            Some(e) if questie_db_split && e.id == "questie" && managed.is_none()
+            Some(e) if questie_db_split && e.id == "questie" && recorded.is_none()
                 && !e.curse_locked && sources::curseforge::available() =>
                 e.curse.map(Source::Curse).or(source),
             _ => source,
@@ -435,7 +530,12 @@ fn build_packages(st: &AppState, cat: &Catalog, folders: &[AddonFolder]) -> Vec<
         } else {
             None
         };
-        let curse_id = entry.and_then(|e| e.curse).or_else(|| fs.iter().find_map(|f| f.curse));
+        let link_only = entry.is_some_and(github_link_only);
+        let curse_id = if link_only {
+            None
+        } else {
+            entry.and_then(|e| e.curse).or_else(|| fs.iter().find_map(|f| folder_curse(f)))
+        };
         let supports_forever = fs.iter().any(|f| f.supports_forever());
         let forever_interface = fs
             .iter()
@@ -470,6 +570,7 @@ fn build_packages(st: &AppState, cat: &Catalog, folders: &[AddonFolder]) -> Vec<
                 "Wago isn't a source any more (its updater keys are Patreon-only): reinstall from GitHub or CurseForge".to_string(),
             ),
             Some(_) => ("unknown".to_string(), String::new()),
+            None if link_only => ("link-only".to_string(), String::new()),
             None if curse_id.is_some() => (
                 "curse-only".to_string(),
                 "Only on CurseForge: AddonForge can't update it, but the link works".to_string(),
@@ -504,7 +605,7 @@ fn build_packages(st: &AppState, cat: &Catalog, folders: &[AddonFolder]) -> Vec<
             installed_curse_file: None,
             author: primary.author.clone(),
             notes: entry.map(|e| e.desc.clone()).filter(|d| !d.is_empty()).or_else(|| primary.notes.clone()),
-            source_label: source.as_ref().map(|s| s.label()).unwrap_or_default(),
+            source_label: if link_only { "GitHub".into() } else { source.as_ref().map(|s| s.label()).unwrap_or_default() },
             source_url: curse_link
                 .map(|l| l.url)
                 .or_else(|| source.as_ref().map(|s| s.url()))
@@ -517,6 +618,7 @@ fn build_packages(st: &AppState, cat: &Catalog, folders: &[AddonFolder]) -> Vec<
             supports_forever,
             forever_interface,
             managed: managed.is_some(),
+            recorded: managed.is_none() && recorded.is_some(),
             missing_deps: missing,
             icon_texture: std::iter::once(primary)
                 .chain(fs.iter().copied())
@@ -597,17 +699,17 @@ fn key_for_source(cat: &Catalog, st: &AppState, src: &Source, requested: Option<
             .strip_prefix("cat:")
             .and_then(|id| cat.addons.iter().find(|e| e.id == id))
             .is_some_and(|e| !entry_offers(e, src));
-        if !claims_other_entry && (st.installed.contains_key(key) || entry.is_none()) {
+        if !claims_other_entry && (st.record(key).is_some() || entry.is_none()) {
             return key.to_string();
         }
     }
     let canonical = entry.map(|e| format!("cat:{}", e.id))
         .unwrap_or_else(|| format!("{}:{}", src.kind(), src.id()));
-    if st.installed.contains_key(&canonical) {
+    if st.record(&canonical).is_some() {
         return canonical;
     }
     // Reuse an existing installation of this source.
-    st.installed.iter().filter(|(_, rec)| {
+    st.records().filter(|(_, rec)| {
         match (Source::from_parts(&rec.source, &rec.source_id), src) {
             (Some(Source::Github(a)), Source::Github(b)) => a.eq_ignore_ascii_case(b),
             (Some(a), b) => &a == b,
@@ -637,8 +739,131 @@ fn apply_remote(pkg: &mut Package, mut remote: Remote, vouched: Option<bool>) {
     pkg.remote_version = Some(remote.version);
 }
 
+fn questie_component(folder: &str) -> bool {
+    folder.eq_ignore_ascii_case("QuestieDB") || folder.eq_ignore_ascii_case("QuestieTrace")
+}
+
+/// QuestieTrace's own catalogue entry, until 2026-12-17.
+const RETIRED_TRACE: &str = "cat:questie-trace";
+const TRACE_CURSE_ID: u64 = 1_695_789;
+
+// The folder can be deleted and recreated, or have another copy unpacked over it,
+// between scans. Only the exact files a bundle placed count as that bundle's.
+fn original_trace(st: &AppState, folder: &str) -> bool {
+    let Some(game) = st.install_path.as_deref() else { return false };
+    let addons = addons_dir(game);
+    if let Some(mark) = st.questie_trace_markers.get(Path::new(game)) {
+        return install::trace_unchanged(&addons.join(folder), mark);
+    }
+    // Bundles from before build 49 have no marker.
+    st.records().any(|(_, rec)| rec.claims("Questie") && rec.claims(folder) && bundle_placed(&addons, rec, folder))
+}
+
+/// Whether the QuestieDB or QuestieTrace here is the one the recorded bundle
+/// placed, for bundles from before placements were marked.
+fn bundle_placed(addons: &Path, rec: &Installed, folder: &str) -> bool {
+    // An install can't predate AddonForge: such a time came from a wrong clock.
+    const FIRST_BUILD: u64 = 1_790_035_200; // 2026-09-22
+    let toc = |name: &str| wow::read_addon_dir(&addons.join(name), name);
+    let names_version = |v: &str| {
+        let v = normalize_version(v);
+        !v.is_empty() && rec.version.to_ascii_lowercase()
+            .split(|c: char| !c.is_ascii_alphanumeric() && c != '.')
+            .any(|part| part.trim_start_matches('v') == v)
+    };
+    let Some(component) = toc(folder) else { return false };
+    if component.curse == Some(TRACE_CURSE_ID)
+        || toc("Questie").and_then(|q| q.version)
+            .is_some_and(|v| !rec.version.is_empty() && !rec.version.to_ascii_lowercase().contains(&normalize_version(&v)))
+    {
+        return false;
+    }
+    install::unchanged_since(&addons.join(folder), rec.installed_at)
+        || (rec.installed_at < FIRST_BUILD && component.version.is_some_and(|v| names_version(&v)))
+}
+
+/// May an unverified record speak for this folder? For most addons yes. Questie's
+/// extra folders also exist as separate addons, so they need better evidence.
+fn unverified_claim(st: &AppState, cat: &Catalog, key: &str, rec: &Installed, folder: &str) -> bool {
+    if !questie_component(folder) {
+        return true;
+    }
+    if rec.claims("Questie") {
+        return st.install_path.as_deref().is_some_and(|game| bundle_placed(&addons_dir(game), rec, folder));
+    }
+    let retired = key.strip_prefix("cat:").is_some_and(|id| !cat.addons.iter().any(|e| e.id == id));
+    !retired || st.held(key)
+}
+
+fn unplaced_db_hold(st: &AppState, cat: &Catalog, folders: &[AddonFolder]) -> Option<u64> {
+    let db = folders.iter().find(|f| f.folder.eq_ignore_ascii_case("QuestieDB"))?;
+    let claimed = st.installed.values().any(|rec| rec.claims("QuestieDB"))
+        || st.unverified.iter().any(|(key, rec)| rec.claims("QuestieDB") && unverified_claim(st, cat, key, rec, "QuestieDB"));
+    if db.curse.is_some() || claimed {
+        return None;
+    }
+    st.unplaced_curse_holds().into_iter().find(|id| {
+        *id != TRACE_CURSE_ID
+            && !folders.iter().any(|f| f.curse == Some(*id))
+            && !cat.addons.iter().any(|e| e.curse == Some(*id))
+    })
+}
+
+// A remnant has its own row, but its original bundle can still be reinstalled.
+fn recorded_questie_remnant(st: &AppState, packages: &[Package], owner: &str, folder: &str) -> bool {
+    let recorded = |records: &HashMap<String, Installed>| {
+        records.get(owner).is_some_and(|rec| rec.claims("Questie") && rec.claims(folder))
+    };
+    let placed = if folder.eq_ignore_ascii_case("QuestieTrace") {
+        original_trace(st, folder) && (owner == "cat:questie" || st.record(owner).is_some_and(|rec| rec.claims("Questie")))
+    } else {
+        recorded(&st.installed) || (recorded(&st.unverified)
+            && st.install_path.as_deref().is_some_and(|game| bundle_placed(&addons_dir(game), &st.unverified[owner], folder)))
+    };
+    questie_component(folder) && placed
+        && !packages.iter().flat_map(|p| &p.folders).any(|f| f.eq_ignore_ascii_case("Questie"))
+}
+
+/// Is this source the component's own project, rather than some other addon
+/// that happens to contain a folder of the same name?
+fn component_source(src: &Source, folder: &str) -> bool {
+    match src {
+        Source::Github(repo) => repo.eq_ignore_ascii_case(&format!("Questie/{folder}")),
+        Source::Curse(id) => *id == TRACE_CURSE_ID && folder.eq_ignore_ascii_case("QuestieTrace"),
+        _ => false,
+    }
+}
+
+/// Packages other than Questie have no business replacing its extra folders,
+/// whether they came with it or were put there separately.
+fn protect_questie_components(protected: &mut HashMap<String, String>, packages: &[Package], key: &str, src: &Source) {
+    for p in packages.iter().filter(|p| p.key != key) {
+        let bundled = p.folders.iter().any(|f| f.eq_ignore_ascii_case("Questie"));
+        let held = p.pinned || p.ignored;
+        for folder in p.folders.iter().filter(|f| questie_component(f)) {
+            // A database beside a Questie nobody recorded is open to a separate
+            // CurseForge install, like any other addon put there by hand.
+            let open = if bundled {
+                folder.eq_ignore_ascii_case("QuestieDB") && !p.recorded
+            } else {
+                component_source(src, folder)
+            };
+            if held || !open {
+                protected.entry(folder.to_ascii_lowercase()).or_insert_with(|| p.key.clone());
+            }
+        }
+    }
+}
+
 fn protected_package_folders(st: &AppState, packages: &[Package], key: &str) -> HashMap<String, String> {
     let mut protected = HashMap::new();
+    // An unverified claim blocks other packages too. Questie's extra folders
+    // are left to the rows, which know which copy is on disk.
+    for (owner, rec) in st.unverified.iter().filter(|(owner, _)| *owner != key) {
+        for folder in rec.folders.iter().filter(|f| !questie_component(f)) {
+            protected.insert(folder.to_ascii_lowercase(), owner.clone());
+        }
+    }
     // Include recorded claims; the installer only enforces them for existing folders.
     for (owner, rec) in &st.installed {
         if owner != key {
@@ -650,6 +875,12 @@ fn protected_package_folders(st: &AppState, packages: &[Package], key: &str) -> 
     for package in packages {
         if package.key != key {
             for folder in &package.folders {
+                if recorded_questie_remnant(st, packages, key, folder)
+                    && !package.managed && !package.pinned && !package.ignored
+                    && !st.pinned.contains(key) && !st.ignored.contains(key)
+                {
+                    continue;
+                }
                 protected.insert(folder.to_ascii_lowercase(), package.key.clone());
             }
         }
@@ -661,33 +892,114 @@ fn protected_package_folders(st: &AppState, packages: &[Package], key: &str) -> 
 /// of Questie on 2026-12-17, because Questie's bundle ships QuestieTrace).
 /// Folders still recorded under the removed entry's `cat:` key would block the
 /// new owner's install forever, so the entry that now lists the folder may take
-/// it over. Only stale `cat:` keys give way: a live catalogue entry, a
-/// CurseForge/GitHub/WoWI install or an unmanaged folder stays protected.
-fn release_retired_entry_folders(protected: &mut HashMap<String, String>, cat: &Catalog, entry: Option<&CatalogEntry>) {
+/// it over. Only unheld, retired `cat:` keys give way. Keep held owners in
+/// the collision check so an archive without that folder can still install.
+fn release_retired_entry_folders(
+    protected: &mut HashMap<String, String>,
+    st: &AppState,
+    cat: &Catalog,
+    entry: Option<&CatalogEntry>,
+) {
     let Some(entry) = entry else { return };
     for folder in &entry.folders {
         let lower = folder.to_ascii_lowercase();
-        let retired = protected.get(&lower).and_then(|owner| owner.strip_prefix("cat:"))
-            .is_some_and(|id| id != entry.id && !cat.addons.iter().any(|e| e.id == id));
-        if retired {
-            if let Some(owner) = protected.remove(&lower) {
-                logi!("{folder} moves from retired {owner} to cat:{}", entry.id);
-            }
+        let Some(owner) = protected.get_mut(&lower) else { continue };
+        let Some(id) = owner.strip_prefix("cat:") else { continue };
+        if id == entry.id || cat.addons.iter().any(|e| e.id == id) {
+            continue;
+        }
+        if st.pinned.contains(owner) {
+            owner.push_str(" (pinned)");
+        } else if st.ignored.contains(owner) {
+            owner.push_str(" (ignored)");
+        } else {
+            logi!("{folder} moves from retired {owner} to cat:{}", entry.id);
+            protected.remove(&lower);
         }
     }
 }
 
-fn record_install(st: &mut AppState, key: &str, rec: &Installed) {
-    let folders: HashSet<String> = rec.folders.iter().map(|f| f.to_ascii_lowercase()).collect();
-    // Successful placement transfers any stale claims to the new owner.
-    st.installed.retain(|owner, previous| {
-        if owner == key || previous.folders.is_empty() {
-            return true;
+/// The caller holds the addons lock from the ownership check through record_install.
+fn place_package_locked(
+    zip: &Path,
+    install: &str,
+    st: &AppState,
+    cat: &Catalog,
+    key: &str,
+    src: &Source,
+) -> anyhow::Result<install::Placed> {
+    if st.install_path.as_deref() != Some(install) {
+        let _ = std::fs::remove_file(zip);
+        anyhow::bail!("The selected game changed. Rescan before installing.");
+    }
+    let entry = entry_for_source(cat, key, src);
+    let addons = addons_dir(install);
+    let scan = || build_packages(st, cat, &scan_with_matches(install, st.held_questie_db()));
+    let mut protected = if entry.is_some_and(|e| e.group_required_dependencies) {
+        protected_package_folders(st, &scan(), key)
+    } else {
+        let mut protected = protected_package_folders(st, &[], key);
+        if ["QuestieDB", "QuestieTrace"].iter().any(|f| addons.join(f).is_dir()) {
+            protect_questie_components(&mut protected, &scan(), key, src);
         }
-        previous.folders.retain(|f| !folders.contains(&f.to_ascii_lowercase()));
-        !previous.folders.is_empty()
-    });
+        protected
+    };
+    release_retired_entry_folders(&mut protected, st, cat, entry);
+    install::place_locked(zip, &addons, &protected, entry.is_some_and(|e| e.id == "questie"))
+}
+
+fn record_placement(st: &mut AppState, key: &str, rec: &Installed, trace_marker: Option<String>) {
+    record_trace_marker(st, &rec.folders, trace_marker);
+    record_install(st, key, rec);
+}
+
+fn record_trace_marker(st: &mut AppState, placed: &[String], marker: Option<String>) {
+    let Some(game) = st.install_path.as_deref() else { return };
+    if let Some(mark) = marker {
+        st.questie_trace_markers.insert(game.into(), mark);
+    } else if placed.iter().any(|f| f.eq_ignore_ascii_case("QuestieTrace")) {
+        st.questie_trace_markers.remove(Path::new(game));
+    }
+}
+
+fn record_install(st: &mut AppState, key: &str, rec: &Installed) {
+    st.forget_record(key);
+    // Successful placement transfers any stale claims to the new owner.
+    state::release_folders(&mut st.installed, &rec.folders);
+    state::release_folders(&mut st.unverified, &rec.folders);
     st.installed.insert(key.to_string(), rec.clone());
+}
+
+/// A local ZIP belongs to no source, so existing records keep theirs. Only the
+/// claims on Questie's own folders follow what the ZIP put there, so that the
+/// next update and an explicit removal agree on whose QuestieTrace it is.
+fn record_local_zip(st: &mut AppState, placed: &install::Placed, folders: &[AddonFolder]) {
+    let in_zip = |name: &str| placed.folders.iter().any(|f| f.eq_ignore_ascii_case(name));
+    record_trace_marker(st, &placed.folders, placed.questie_trace_marker.clone());
+    if in_zip("QuestieTrace") {
+        let trace = ["QuestieTrace".to_string()];
+        if in_zip("Questie") {
+            // Part of the bundle now, whoever had it before.
+            state::release_folders(&mut st.installed, &trace);
+            state::release_folders(&mut st.unverified, &trace);
+            if let Some(questie) = st.records_mut().find(|rec| rec.claims("Questie")) {
+                questie.folders.extend(trace);
+            }
+        } else {
+            for questie in st.records_mut().filter(|rec| rec.claims("Questie")) {
+                questie.folders.retain(|f| !f.eq_ignore_ascii_case("QuestieTrace"));
+            }
+        }
+    }
+    // Forget stale release versions for replaced folders; TOCs supply the new
+    // version while source/ownership records continue to support future updates.
+    for rec in st.records_mut().filter(|rec| placed.folders.iter().any(|f| rec.claims(f))) {
+        // QuestieDB has a version of its own, which is not Questie's.
+        let bundle = rec.claims("Questie");
+        rec.version = folders.iter()
+            .find(|f| rec.claims(&f.folder) && in_zip(&f.folder) && !(bundle && questie_component(&f.folder)))
+            .and_then(|f| f.version.clone()).unwrap_or_default();
+    }
 }
 
 async fn resolve_into(app: &App, pkg: &mut Package, cat: &Catalog) {
@@ -929,6 +1241,10 @@ async fn change_settings<R>(app: &App, change: impl FnOnce(&mut AppState) -> R) 
     Ok(out)
 }
 
+async fn change_install_settings(app: &App, install: &str, change: impl FnOnce(&mut AppState)) -> Result<(), String> {
+    change_settings(app, |st| st.change_install(install, change)).await
+}
+
 #[tauri::command]
 async fn find_installs(app: State<'_, Shared>) -> Result<Vec<WowInstall>, String> {
     let found = tokio::task::spawn_blocking(wow::find_installs).await.map_err(err)?;
@@ -937,7 +1253,7 @@ async fn find_installs(app: State<'_, Shared>) -> Result<Vec<WowInstall>, String
             let path = f.path.clone();
             change_settings(&app, |st| {
                 if st.install_path.is_none() {
-                    st.install_path = Some(path.clone());
+                    st.select_install(path.clone());
                 }
             })
             .await?;
@@ -1114,11 +1430,11 @@ async fn open_backups_folder() -> Result<String, String> {
 
 #[tauri::command]
 async fn set_install_path(app: State<'_, Shared>, path: String) -> Result<WowInstall, String> {
-    let p = PathBuf::from(path.trim());
+    let p = std::path::absolute(path.trim()).map_err(err)?;
     let info = wow::describe_install(&p)
         .ok_or_else(|| "That folder doesn't look like a WoW product folder (expected e.g. _forever_ or _classic_beta_ with Interface/AddOns inside)".to_string())?;
     let path = info.path.clone();
-    change_settings(&app, |st| st.install_path = Some(path)).await?;
+    change_settings(&app, |st| st.select_install(path)).await?;
     logi!("install set to {}", info.path);
     Ok(info)
 }
@@ -1179,24 +1495,30 @@ async fn current_install(app: &App) -> Result<String, String> {
 }
 
 async fn scan_packages(app: &App) -> Result<Vec<Package>, String> {
-    let install = current_install(app).await?;
+    let st = app.state.lock().await.clone();
+    scan_game(app, &st).await
+}
+
+// Keep the selected folder, its ownership records and any resulting update
+// together even if another copy changes the selection during an async command.
+async fn scan_game(app: &App, st: &AppState) -> Result<Vec<Package>, String> {
+    let install = st.install_path.as_deref().ok_or("No WoW install selected yet")?;
     let cat = catalog_cached(app).await;
+    let target = install.to_string();
+    let held_db = st.held_questie_db();
     let (folders, flavor, client) = tokio::task::spawn_blocking(move || {
-        let root = Path::new(&install);
+        let root = Path::new(&target);
         let flavor = wow::describe_install(root).map(|i| i.flavor).unwrap_or_default();
-        (wow::scan_addons(root), flavor, wow::client_interface(root).map(|c| c.1))
+        (scan_with_matches(&target, held_db), flavor, wow::client_interface(root).map(|c| c.1))
     })
     .await
     .map_err(err)?;
-    let mut folders = folders;
-    apply_fingerprint_matches(&mut folders);
-    let st = app.state.lock().await.clone();
-    let mut pkgs = build_packages(&st, &cat, &folders);
+    let mut pkgs = build_packages(st, &cat, &folders);
     mark_wrong_edition(&mut pkgs, &folders, &flavor, client);
     for p in &mut pkgs {
         if let Some(Source::Curse(id)) = p.source {
             p.installed_curse_file = p.folders.iter()
-                .filter_map(|f| sources::curseforge::folder_match(f))
+                .filter_map(|f| sources::curseforge::folder_match(install, f))
                 .find(|m| m.mod_id == id)
                 .map(|m| m.file_name);
         }
@@ -1206,12 +1528,18 @@ async fn scan_packages(app: &App) -> Result<Vec<Package>, String> {
 
 /// Folders with no CurseForge id of their own get the one their fingerprint
 /// matched (issue #8: addons installed by the CurseForge app rarely carry
-/// `X-Curse-Project-ID`). Memory only; see `refresh_fingerprints`.
-fn apply_fingerprint_matches(folders: &mut [AddonFolder]) {
-    if !sources::curseforge::available() {
-        return;
+/// `X-Curse-Project-ID`). A held QuestieDB stays separate when the in-memory
+/// match is absent, including during placement before the first update check.
+fn scan_with_matches(install: &str, held_db: Option<u64>) -> Vec<AddonFolder> {
+    let mut folders = wow::scan_addons(Path::new(install));
+    // A saved hold takes precedence over a later fingerprint for the whole bundle.
+    if let Some(id) = held_db {
+        for db in folders.iter_mut().filter(|f| f.curse.is_none() && f.folder.eq_ignore_ascii_case("QuestieDB")) {
+            db.curse = Some(id);
+        }
     }
-    apply_matches(folders, sources::curseforge::folder_match);
+    apply_matches(&mut folders, |f| sources::curseforge::folder_match(install, f));
+    folders
 }
 
 fn apply_matches(folders: &mut [AddonFolder], lookup: impl Fn(&str) -> Option<sources::curseforge::FolderMatch>) {
@@ -1228,15 +1556,16 @@ async fn refresh_fingerprints(app: &App) {
     if !sources::curseforge::available() {
         return;
     }
-    let Ok(install) = current_install(app).await else { return };
     let cat = catalog_cached(app).await;
     let st = app.state.lock().await.clone();
+    let Some(install) = st.install_path.clone() else { return };
     let dir = addons_dir(&install);
+    let root = PathBuf::from(&install);
     let wanted = tokio::task::spawn_blocking(move || {
-        let folders = wow::scan_addons(Path::new(&install));
+        let folders = wow::scan_addons(&root);
         let pkgs = build_packages(&st, &cat, &folders);
         let mut out = Vec::new();
-        let unknown = |p: &&Package| p.source.is_none() && p.curse_id.is_none() && !p.managed && !p.ignored;
+        let unknown = |p: &&Package| p.source.is_none() && p.curse_id.is_none() && p.status != "link-only" && !p.managed && !p.ignored;
         // QuestieDB too, unless we installed it: CurseForge ships it separately.
         let questie_db = |p: &&Package| !p.managed && p.folders.iter().any(|f| f.eq_ignore_ascii_case("QuestieDB"));
         for p in pkgs.iter().filter(|p| unknown(p) || questie_db(p)) {
@@ -1253,7 +1582,7 @@ async fn refresh_fingerprints(app: &App) {
     if wanted.is_empty() {
         return;
     }
-    match sources::curseforge::match_fingerprints(&app.client, &wanted).await {
+    match sources::curseforge::match_fingerprints(&app.client, &install, &wanted).await {
         Ok(n) => logi!("curseforge: fingerprints matched {n} of {} unknown folders", wanted.len()),
         Err(e) => loge!("curseforge fingerprints: {e}"),
     }
@@ -1299,34 +1628,47 @@ async fn preview_zip(app: State<'_, Shared>, path: String) -> Result<serde_json:
 #[tauri::command]
 async fn install_zip(app: State<'_, Shared>, path: String, install: String, plan: install::ZipPlan) -> Result<(), String> {
     if current_install(&app).await? != install { return Err("The selected game changed. Preview the ZIP again.".into()); }
-    let addons = addons_dir(&install);
-    let done = tokio::task::spawn_blocking(move || install::local_zip(Path::new(&path), &addons, Some(&plan)))
-        .await.map_err(err)?.map_err(err)?;
-    // Forget stale release versions for replaced folders; TOCs supply the new
-    // version while source/ownership records continue to support future updates.
-    let folders = wow::scan_addons(Path::new(&install));
-    change_settings(&app, move |st| {
-        for rec in st.installed.values_mut() {
-            if rec.folders.iter().any(|f| done.folders.iter().any(|(name, _)| name.eq_ignore_ascii_case(f))) {
-                rec.version = folders.iter().find(|f|
-                    rec.folders.iter().any(|name| name.eq_ignore_ascii_case(&f.folder))
-                    && done.folders.iter().any(|(name, _)| name.eq_ignore_ascii_case(&f.folder)))
-                    .and_then(|f| f.version.clone()).unwrap_or_default();
-            }
-        }
-    }).await?;
+    let target = install.clone();
+    // Held until the records are saved, so another copy can't act on old ones.
+    let (lock, placed, folders) = tokio::task::spawn_blocking(move || -> anyhow::Result<_> {
+        let addons = addons_dir(&target);
+        let lock = install::lock_addons(&addons)?;
+        let placed = install::install_local_zip_locked(Path::new(&path), &addons, &plan)?;
+        Ok((lock, placed, wow::scan_addons(Path::new(&target))))
+    }).await.map_err(err)?.map_err(err)?;
+    change_install_settings(&app, &install, move |st| record_local_zip(st, &placed, &folders)).await?;
+    drop(lock);
     Ok(())
 }
 
 #[tauri::command]
 async fn scan(app: State<'_, Shared>) -> Result<Vec<Package>, String> {
-    scan_packages(&app).await
+    let pkgs = scan_packages(&app).await?;
+    remember_curse_holds(&app, &pkgs).await;
+    Ok(pkgs)
+}
+
+/// Fingerprint matches are lost when the app closes, so save what they and the
+/// TOCs say about held addons: which one is QuestieDB, and which can't be.
+async fn remember_curse_holds(app: &App, pkgs: &[Package]) {
+    let elsewhere: Vec<String> = pkgs.iter()
+        .filter(|p| (p.pinned || p.ignored) && !p.folders.iter().any(|f| f.eq_ignore_ascii_case("QuestieDB")))
+        .map(|p| p.key.clone()).collect();
+    let mut st = app.state.lock().await.clone();
+    let db = st.install_path.as_deref().and_then(|p| sources::curseforge::folder_match(p, "QuestieDB")).map(|m| m.mod_id);
+    let new_db = db.is_some_and(|id| st.held(&format!("curse:{id}"))) && st.held_questie_db().is_none();
+    if st.note_curse_holds(&elsewhere) || new_db {
+        if let Err(e) = change_settings(app, |st| st.note_curse_holds(&elsewhere)).await {
+            loge!("could not save which addons are held: {e}");
+        }
+    }
 }
 
 #[tauri::command]
 async fn check_updates(app: State<'_, Shared>) -> Result<Vec<Package>, String> {
     refresh_fingerprints(&app).await;
     let mut pkgs = scan_packages(&app).await?;
+    remember_curse_holds(&app, &pkgs).await;
     let cat = catalog_cached(&app).await;
     check_all(app.inner().clone(), &mut pkgs, &cat).await;
     let n = pkgs.iter().filter(|p| p.status == "update").count();
@@ -1336,25 +1678,27 @@ async fn check_updates(app: State<'_, Shared>) -> Result<Vec<Package>, String> {
 
 async fn install_from(
     app: &App,
+    st: &AppState,
     key: &str,
     src: &Source,
     asset_hint: Option<&str>,
     allow_non_forever: bool,
 ) -> Result<Installed, String> {
-    install_reporting(app, key, src, asset_hint, allow_non_forever).await.map(|(rec, _)| rec)
+    install_reporting(app, st, key, src, asset_hint, allow_non_forever).await.map(|(rec, _)| rec)
 }
 
 /// Install, then hand the UI the refreshed row plus any helper scripts the
 /// safety scan left out, so it can say so.
 async fn install_package(
     app: &App,
+    st: &AppState,
     key: &str,
     src: &Source,
     asset_hint: Option<&str>,
     allow_non_forever: bool,
 ) -> Result<Package, String> {
-    let (_, skipped) = install_reporting(app, key, src, asset_hint, allow_non_forever).await?;
-    let mut p = refreshed(app, key).await?;
+    let (_, skipped) = install_reporting(app, st, key, src, asset_hint, allow_non_forever).await?;
+    let mut p = refreshed(app, st, key).await?;
     p.skipped = skipped;
     Ok(p)
 }
@@ -1362,15 +1706,19 @@ async fn install_package(
 /// `install_from`, also returning the helper scripts left out of the zip.
 async fn install_reporting(
     app: &App,
+    st: &AppState,
     key: &str,
     src: &Source,
     asset_hint: Option<&str>,
     allow_non_forever: bool,
 ) -> Result<(Installed, Vec<String>), String> {
-    let install = current_install(app).await?;
-    let addons = addons_dir(&install);
-    let st = app.state.lock().await.clone();
+    let install = st.install_path.as_deref().ok_or("No WoW install selected yet")?;
+    if current_install(app).await? != install {
+        return Err("The selected game changed. Rescan before installing.".into());
+    }
+    let addons = addons_dir(install);
     let cat = catalog_cached(app).await;
+    check_catalog_download(&cat, src)?;
     let entry = entry_for_source(&cat, key, src);
     let opts = ResolveOpts {
         asset_hint,
@@ -1406,20 +1754,12 @@ async fn install_reporting(
             .map_err(err)?
             .map_err(err)?
     };
-    let fresh = state::AppState::load();
-    let mut protected = if entry.map(|e| e.group_required_dependencies).unwrap_or(false) {
-        let scan_path = install.clone();
-        let folders = tokio::task::spawn_blocking(move || wow::scan_addons(Path::new(&scan_path)))
-            .await
-            .map_err(err)?;
-        let packages = build_packages(&fresh, &cat, &folders);
-        protected_package_folders(&fresh, &packages, key)
-    } else {
-        protected_package_folders(&fresh, &[], key)
-    };
-    release_retired_entry_folders(&mut protected, &cat, entry);
-    let addons2 = addons.clone();
-    let placed = tokio::task::spawn_blocking(move || install::place_locked(&zip, &addons2, &protected))
+    let (package_key, source) = (key.to_string(), src.clone());
+    let target = install.to_string();
+    let placed = tokio::task::spawn_blocking(move || {
+        let fresh = AppState::load();
+        place_package_locked(&zip, &target, &fresh, &cat, &package_key, &source)
+    })
         .await
         .map_err(err)?
         .map_err(|e| {
@@ -1434,15 +1774,21 @@ async fn install_reporting(
         installed_at: state::now_secs(),
     };
     let (key_owned, rec_saved) = (key.to_string(), rec.clone());
-    change_settings(app, move |st| record_install(st, &key_owned, &rec_saved)).await?;
+    change_install_settings(app, install, move |st| {
+        record_placement(st, &key_owned, &rec_saved, placed.questie_trace_marker);
+    }).await?;
     drop(lock);
     logi!("installed {key} {} ({} folders)", rec.version, rec.folders.len());
     Ok((rec, placed.skipped))
 }
 
-async fn refreshed(app: &App, key: &str) -> Result<Package, String> {
+async fn refreshed(app: &App, original: &AppState, key: &str) -> Result<Package, String> {
+    let st = app.state.lock().await.clone();
+    if st.install_path != original.install_path {
+        return Err("Installed in the previous game folder. Rescan the selected game.".into());
+    }
     let cat = catalog_cached(app).await;
-    let mut pkgs = scan_packages(app).await?;
+    let mut pkgs = scan_game(app, &st).await?;
     let mut p = pkgs
         .drain(..)
         .find(|p| p.key == key)
@@ -1457,7 +1803,8 @@ async fn update_package(
     key: String,
     allow_non_forever: Option<bool>,
 ) -> Result<Package, String> {
-    let pkgs = scan_packages(&app).await?;
+    let st = app.state.lock().await.clone();
+    let pkgs = scan_game(&app, &st).await?;
     let pkg = pkgs
         .into_iter()
         .find(|p| p.key == key)
@@ -1466,7 +1813,7 @@ async fn update_package(
     let cat = catalog_cached(&app).await;
     let (hint, _) = entry_hint(&cat, &pkg);
     auto_backup(&app).await;
-    install_package(&app, &key, &src, hint.as_deref(), allow_non_forever.unwrap_or(false)).await
+    install_package(&app, &st, &key, &src, hint.as_deref(), allow_non_forever.unwrap_or(false)).await
 }
 
 #[derive(Serialize, Clone)]
@@ -1796,7 +2143,7 @@ async fn install_curse(
     let st = app.state.lock().await.clone();
     let src = Source::Curse(id);
     let key = key_for_source(&cat, &st, &src, None);
-    install_package(&app, &key, &src, None, allow_non_forever.unwrap_or(false)).await
+    install_package(&app, &st, &key, &src, None, allow_non_forever.unwrap_or(false)).await
 }
 
 /// The source the user picked in the Find addons row ("github", "curse",
@@ -1842,7 +2189,7 @@ async fn install_catalog(
             .ok_or_else(|| "This catalogue entry has no downloadable source".to_string())?,
     };
     let key = key_for_source(&cat, &st, &src, None);
-    install_package(&app, &key, &src, e.asset_hint.as_deref(), allow_non_forever.unwrap_or(false)).await
+    install_package(&app, &st, &key, &src, e.asset_hint.as_deref(), allow_non_forever.unwrap_or(false)).await
 }
 
 /// Install straight from a source the user typed or imported.
@@ -1857,7 +2204,7 @@ async fn install_source(
     let cat = catalog_cached(&app).await;
     let st = app.state.lock().await.clone();
     let key = key_for_source(&cat, &st, &source, key.as_deref());
-    install_package(&app, &key, &source, None, allow_non_forever.unwrap_or(false)).await
+    install_package(&app, &st, &key, &source, None, allow_non_forever.unwrap_or(false)).await
 }
 
 #[tauri::command]
@@ -1873,7 +2220,56 @@ async fn install_github(
     let src = Source::Github(repo);
     let st = app.state.lock().await.clone();
     let key = key_for_source(&cat, &st, &src, None);
-    install_package(&app, &key, &src, None, allow_non_forever.unwrap_or(false)).await
+    install_package(&app, &st, &key, &src, None, allow_non_forever.unwrap_or(false)).await
+}
+
+fn check_recycle_ownership(st: &AppState, packages: &[Package], pkg: &Package) -> Result<(), String> {
+    let protected = protected_package_folders(st, packages, &pkg.key);
+    for folder in &pkg.folders {
+        let Some(owner) = protected.get(&folder.to_ascii_lowercase()) else { continue };
+        // Explicitly recycling a detached component is reversible. Never give
+        // its separate row authority to delete the bundle's files outright.
+        if !pkg.managed && questie_component(folder)
+            && !pkg.folders.iter().any(|f| f.eq_ignore_ascii_case("Questie"))
+            && st.record(owner).is_some_and(|rec| rec.claims("Questie"))
+        {
+            continue;
+        }
+        return Err(format!(
+            "The {folder} folder belongs to another addon ({owner}), so nothing was removed"
+        ));
+    }
+    Ok(())
+}
+
+fn forget_removed_components(st: &mut AppState, gone: &[String]) {
+    // A future standalone install at the same path must not inherit this claim.
+    for rec in st.records_mut() {
+        if rec.claims("Questie") {
+            rec.folders.retain(|f| !questie_component(f) || !gone.iter().any(|g| g.eq_ignore_ascii_case(f)));
+        }
+    }
+}
+
+// Read both the owners and the folders under the same lock as installation.
+fn lock_for_removal(install: &str, cat: &Catalog) -> Result<(std::fs::File, AppState, Vec<Package>), String> {
+    let lock = install::lock_addons(&addons_dir(install)).map_err(err)?;
+    let saved = AppState::load();
+    if saved.install_path.as_deref() != Some(install) {
+        return Err("The selected game changed. Rescan before removing addons.".into());
+    }
+    let packages = build_packages(&saved, cat, &scan_with_matches(install, saved.held_questie_db()));
+    Ok((lock, saved, packages))
+}
+
+// A scan can recognise a package even when its legacy records could not be
+// tied to this game. Only folders claimed here may be permanently deleted.
+fn owned_folders(saved: &AppState, pkg: &Package) -> Vec<String> {
+    let Some(owned) = saved.installed.get(&pkg.key) else { return Vec::new() };
+    pkg.folders.iter()
+        .filter(|f| owned.folders.iter().any(|o| o.eq_ignore_ascii_case(f)))
+        .cloned()
+        .collect()
 }
 
 #[tauri::command]
@@ -1882,57 +2278,36 @@ async fn remove_package(
     key: String,
     recycle: Option<bool>,
 ) -> Result<Vec<String>, String> {
-    let install = current_install(&app).await?;
-    let pkgs = scan_packages(&app).await?;
-    let pkg = pkgs
-        .iter()
-        .find(|p| p.key == key)
-        .cloned()
-        .ok_or_else(|| "Addon not found".to_string())?;
+    remove_addon(&app, &key, |_| recycle.unwrap_or(false)).await
+}
+
+async fn remove_addon(app: &App, key: &str, may_recycle: impl FnOnce(&Package) -> bool) -> Result<Vec<String>, String> {
+    let install = current_install(app).await?;
     let addons = addons_dir(&install);
-    // Read the owners from disk under the same lock as installs, so a removal
-    // cannot race an install from another copy of the app.
-    let lock = {
-        let a = addons.clone();
-        tokio::task::spawn_blocking(move || install::lock_addons(&a))
-            .await
-            .map_err(err)?
-            .map_err(err)?
-    };
-    // Check ownership again under the lock: only folders the saved record still
-    // assigns to this package are removed.
-    let saved = state::AppState::load();
-    let owned = saved.installed.get(&key).map(|i| i.folders.clone()).unwrap_or_default();
-    let to_remove: Vec<String> = pkg
-        .folders
-        .iter()
-        .filter(|f| owned.iter().any(|o| o.eq_ignore_ascii_case(f)))
-        .cloned()
-        .collect();
+    let cat = catalog_cached(app).await;
+    let target = install.clone();
+    let (lock, saved, pkgs) = tokio::task::spawn_blocking(move || lock_for_removal(&target, &cat))
+        .await.map_err(err)??;
+    let pkg = pkgs.iter().find(|p| p.key == key).ok_or("Addon not found")?;
+    let to_remove = owned_folders(&saved, pkg);
     if to_remove.is_empty() {
         // Nothing of this addon was put there by us, so it is not ours to
         // delete outright: it goes to the Recycle Bin, and only when the
         // caller has asked the user that question.
-        if !recycle.unwrap_or(false) {
-            return Err("That addon is no longer recorded as installed by this copy, so nothing was removed".into());
+        if !may_recycle(pkg) {
+            return Err("That addon is not recorded as installed in this game, so nothing was removed".into());
         }
-        let protected = protected_package_folders(&saved, &pkgs, &key);
-        if let Some((folder, owner)) = pkg
-            .folders
-            .iter()
-            .find_map(|f| protected.get(&f.to_ascii_lowercase()).map(|o| (f.clone(), o.clone())))
-        {
-            return Err(format!(
-                "The {folder} folder belongs to another addon ({owner}), so nothing was removed"
-            ));
-        }
+        check_recycle_ownership(&saved, &pkgs, pkg)?;
         let folders = pkg.folders.clone();
         let gone = tokio::task::spawn_blocking(move || install::recycle_folders_locked(&addons, &folders))
             .await
             .map_err(err)?
             .map_err(|e| e.to_string())?;
-        let key_owned = key.clone();
-        change_settings(&app, move |st| {
+        let key_owned = key.to_string();
+        let recycled = gone.clone();
+        change_install_settings(app, &install, move |st| {
+            forget_removed_components(st, &recycled);
+            st.unverified.remove(&key_owned);
             st.pinned.remove(&key_owned);
             st.ignored.remove(&key_owned);
         })
@@ -1945,9 +2320,9 @@ async fn remove_package(
         .await
         .map_err(err)?
         .map_err(err)?;
-    let key_owned = key.clone();
-    change_settings(&app, move |st| {
-        st.installed.remove(&key_owned);
+    let key_owned = key.to_string();
+    change_install_settings(app, &install, move |st| {
+        st.forget_record(&key_owned);
         st.pinned.remove(&key_owned);
         st.ignored.remove(&key_owned);
     })
@@ -2070,8 +2445,10 @@ async fn import_plan(app: &App, file: ExportFile) -> Result<Vec<ImportRow>, Stri
             let key = it.source.as_ref().map(|src| key_for_source(&cat, &st, src, Some(&it.key)))
                 .unwrap_or(it.key);
             let installed = have.contains(&key);
-            let (installable, why) = match it.source.clone().map(sources::checked_source) {
-                None => (false, "no source (probably CurseForge-only or a personal addon)".into()),
+            let checked = it.source.clone().map(|s| sources::checked_source(s)
+                .and_then(|src| check_catalog_download(&cat, &src)));
+            let (installable, why) = match checked {
+                None => (false, "no download source in this list".into()),
                 Some(Err(why)) => (false, why),
                 Some(Ok(_)) => (true, String::new()),
             };
@@ -2262,7 +2639,8 @@ async fn whats_new(app: State<'_, Shared>) -> Result<Option<WhatsNew>, String> {
     }
     let (last, has_history) = {
         let st = app.state.lock().await;
-        (st.last_seen_build, !st.installed.is_empty())
+        let has_records = st.records().next().is_some();
+        (st.last_seen_build, has_records)
     };
     if last == current {
         return Ok(None);
@@ -2405,7 +2783,7 @@ pub fn cli(args: &[String]) -> i32 {
                         let path = f.path.clone();
                         change_settings(&app, |st| {
                             if st.install_path.is_none() {
-                                st.install_path = Some(path.clone());
+                                st.select_install(path.clone());
                             }
                         })
                         .await?;
@@ -2416,15 +2794,16 @@ pub fn cli(args: &[String]) -> i32 {
             }
             "use" => {
                 let p = args.get(1).ok_or("usage: use <product folder>")?;
-                let info = wow::describe_install(Path::new(p)).ok_or("not a WoW product folder")?;
+                let info = wow::describe_install(&std::path::absolute(p).map_err(err)?).ok_or("not a WoW product folder")?;
                 let path = info.path.clone();
-                change_settings(&app, |st| st.install_path = Some(path)).await?;
+                change_settings(&app, |st| st.select_install(path)).await?;
                 Ok(serde_json::to_value(info).unwrap())
             }
             "scan" => Ok(serde_json::to_value(scan_packages(&app).await?).unwrap()),
             "check" => {
                 refresh_fingerprints(&app).await;
                 let mut pkgs = scan_packages(&app).await?;
+                remember_curse_holds(&app, &pkgs).await;
                 let cat = catalog_cached(&app).await;
                 check_all(app.clone(), &mut pkgs, &cat).await;
                 Ok(serde_json::to_value(pkgs).unwrap())
@@ -2433,14 +2812,15 @@ pub fn cli(args: &[String]) -> i32 {
                 // Diagnostics: every folder's CurseForge fingerprint and match.
                 let install = current_install(&app).await?;
                 let dir = addons_dir(&install);
+                let root = PathBuf::from(&install);
                 let all = tokio::task::spawn_blocking(move || {
-                    wow::scan_addons(Path::new(&install)).into_iter()
+                    wow::scan_addons(&root).into_iter()
                         .filter_map(|f| fingerprint::folder_fingerprint(&dir.join(&f.folder)).map(|fp| (f.folder, fp)))
                         .collect::<Vec<_>>()
                 }).await.map_err(err)?;
-                let n = sources::curseforge::match_fingerprints(&app.client, &all).await.map_err(err)?;
+                let n = sources::curseforge::match_fingerprints(&app.client, &install, &all).await.map_err(err)?;
                 let rows: Vec<_> = all.iter().map(|(f, fp)| {
-                    let m = sources::curseforge::folder_match(f);
+                    let m = sources::curseforge::folder_match(&install, f);
                     serde_json::json!({ "folder": f, "fingerprint": fp,
                         "mod_id": m.as_ref().map(|m| m.mod_id), "file": m.map(|m| m.file_name) })
                 }).collect();
@@ -2503,7 +2883,8 @@ pub fn cli(args: &[String]) -> i32 {
             }
             "update" => {
                 let key = args.get(1).ok_or("usage: update <package key>")?;
-                let pkgs = scan_packages(&app).await?;
+                let st = app.state.lock().await.clone();
+                let pkgs = scan_game(&app, &st).await?;
                 let pkg = pkgs.into_iter().find(|p| &p.key == key).ok_or("no such package")?;
                 let src = pkg.source.clone().ok_or("package has no source")?;
                 let cat = catalog_cached(&app).await;
@@ -2512,7 +2893,7 @@ pub fn cli(args: &[String]) -> i32 {
                 if let Some(b) = auto_backup(&app).await {
                     logi!("automatic WTF backup: {b}");
                 }
-                let rec = install_from(&app, key, &src, hint.as_deref(), force).await?;
+                let rec = install_from(&app, &st, key, &src, hint.as_deref(), force).await?;
                 Ok(serde_json::to_value(rec).unwrap())
             }
             "share" => {
@@ -2539,7 +2920,7 @@ pub fn cli(args: &[String]) -> i32 {
                 let src = pick_source(Some(&e), &AddonFolder::default(), None).ok_or("no source")?;
                 let force = args.iter().any(|a| a == "--force");
                 let key = key_for_source(&cat, &st, &src, None);
-                let rec = install_from(&app, &key, &src, e.asset_hint.as_deref(), force).await?;
+                let rec = install_from(&app, &st, &key, &src, e.asset_hint.as_deref(), force).await?;
                 Ok(serde_json::to_value(rec).unwrap())
             }
             "backup" => Ok(serde_json::to_value(do_backup(&app).await?).unwrap()),
@@ -2569,7 +2950,7 @@ pub fn cli(args: &[String]) -> i32 {
                 let cat = catalog_cached(&app).await;
                 let st = app.state.lock().await.clone();
                 let key = key_for_source(&cat, &st, &src, None);
-                let rec = install_from(&app, &key, &src, None, force).await?;
+                let rec = install_from(&app, &st, &key, &src, None, force).await?;
                 Ok(serde_json::to_value(rec).unwrap())
             }
             "github" => {
@@ -2579,24 +2960,14 @@ pub fn cli(args: &[String]) -> i32 {
                 let cat = catalog_cached(&app).await;
                 let st = app.state.lock().await.clone();
                 let key = key_for_source(&cat, &st, &src, None);
-                let rec = install_from(&app, &key, &src, None, force).await?;
+                let rec = install_from(&app, &st, &key, &src, None, force).await?;
                 Ok(serde_json::to_value(rec).unwrap())
             }
             "remove" => {
                 let key = args.get(1).ok_or("usage: remove <package key>")?;
-                let install = current_install(&app).await?;
-                let pkg = scan_packages(&app).await?.into_iter().find(|p| &p.key == key).ok_or("no such package")?;
-                let dir = addons_dir(&install);
-                let lock = install::lock_addons(&dir).map_err(err)?;
-                let gone = install::remove_folders_locked(&dir, &pkg.folders).map_err(err)?;
-                let key_owned = key.clone();
-                change_settings(&app, move |st| {
-                    st.installed.remove(&key_owned);
-                    st.pinned.remove(&key_owned);
-                    st.ignored.remove(&key_owned);
-                })
-                .await?;
-                drop(lock);
+                // Addons an older build recorded could always be removed here. Those
+                // whose files can't be checked go to the Recycle Bin instead.
+                let gone = remove_addon(&app, key, |p| p.recorded).await?;
                 Ok(serde_json::json!({ "removed": gone }))
             }
             "prerelease" => {
@@ -3487,17 +3858,1003 @@ mod tests {
         st.installed.insert("cat:live-entry".into(), rec(&["LiveShared"]));
         let mut protected = protected_package_folders(&st, &[], "cat:questie");
         let questie = catalog.addons.iter().find(|e| e.id == "questie");
-        release_retired_entry_folders(&mut protected, &catalog, questie);
+        release_retired_entry_folders(&mut protected, &st, &catalog, questie);
         assert!(!protected.contains_key("questietrace"), "the retired entry gives way");
         assert_eq!(protected.get("questiedb").map(String::as_str), Some("curse:1"), "a CurseForge install stays protected");
         assert_eq!(protected.get("liveshared").map(String::as_str), Some("cat:live-entry"), "a live entry stays protected");
         // Nothing is released for an install that has no catalogue entry.
         let mut other = protected_package_folders(&st, &[], "github:x/y");
-        release_retired_entry_folders(&mut other, &catalog, None);
+        release_retired_entry_folders(&mut other, &st, &catalog, None);
         assert!(other.contains_key("questietrace"));
         // Once Questie is placed, its record takes the folder and the stale one goes.
         record_install(&mut st, "cat:questie", &rec(&["Questie", "QuestieDB", "QuestieTrace"]));
         assert!(!st.installed.contains_key("cat:questie-trace"));
+    }
+
+    mod questie_trace {
+        use super::*;
+        use std::{fs, io::Write};
+
+        const RETIRED: &str = "cat:questie-trace";
+        const QUESTIE: &str = "cat:questie";
+        const TRACE_TOC: &str = "## Title: QuestieTrace\n## Version: 1\n## Author: Questie\n\
+            ## Notes: Collects quest data\n## Category: Quests\n## Interface: 16001\n";
+
+        fn fixture(case: &str, extra: &str) -> PathBuf {
+            let root = std::env::temp_dir().join(format!("af-trace-{case}-{}", std::process::id()));
+            let trace = root.join("Interface/AddOns/QuestieTrace");
+            fs::create_dir_all(&trace).unwrap();
+            fs::write(trace.join("QuestieTrace.toc"), format!("{TRACE_TOC}{extra}")).unwrap();
+            fs::write(trace.join("local.lua"), "keep this file").unwrap();
+            root
+        }
+
+        fn add_questie(root: &Path, st: &mut AppState) {
+            let dir = root.join("Interface/AddOns/Questie");
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(dir.join("Questie.toc"), "## Title: Questie\n## Version: 1\n## RequiredDeps: QuestieTrace\n").unwrap();
+            st.installed.insert(QUESTIE.into(), Installed {
+                source: "github".into(), source_id: "Questie/Questie".into(),
+                folders: vec!["Questie".into()], version: "1".into(), ..Default::default()
+            });
+        }
+
+        fn retired_pair(root: &Path) -> AppState {
+            let mut st = AppState::default();
+            st.select_install(root.to_str().unwrap().into());
+            add_questie(root, &mut st);
+            st.installed.insert(RETIRED.into(), Installed {
+                source: "github".into(), source_id: "Questie/QuestieTrace".into(),
+                folders: vec!["QuestieTrace".into()], version: "1".into(), ..Default::default()
+            });
+            st
+        }
+
+        fn fixture_app(st: &AppState) -> App {
+            App {
+                client: reqwest::Client::builder().no_proxy().build().unwrap(),
+                state: Mutex::new(st.clone()),
+                catalog: Mutex::new(Some((catalog::bundled(), "fixture"))),
+                stats: Mutex::new(None),
+                icon_cache: Mutex::new(HashMap::new()),
+            }
+        }
+
+        fn install_bundle(root: &Path, st: &mut AppState) -> anyhow::Result<()> {
+            install_bundle_with(root, st, |name| format!("## Title: {name}\n## Version: 2"))
+        }
+
+        fn install_bundle_with(root: &Path, st: &mut AppState, toc: impl Fn(&str) -> String) -> anyhow::Result<()> {
+            let zip = root.join("bundle.zip");
+            let mut archive = zip::ZipWriter::new(fs::File::create(&zip)?);
+            for name in ["Questie", "QuestieDB", "QuestieTrace"] {
+                archive.start_file(format!("{name}/{name}.toc"), zip::write::SimpleFileOptions::default())?;
+                writeln!(archive, "{}", toc(name))?;
+            }
+            archive.finish()?;
+            let src = Source::Github("Questie/Questie".into());
+            let _lock = install::lock_addons(&root.join("Interface/AddOns"))?;
+            let placed = place_package_locked(&zip, root.to_str().unwrap(), st, &catalog::bundled(), QUESTIE, &src)?;
+            record_placement(st, QUESTIE, &Installed {
+                source: src.kind().into(), source_id: src.id(), version: "2".into(),
+                folders: placed.folders, ..Default::default()
+            }, placed.questie_trace_marker);
+            Ok(())
+        }
+
+        fn assert_blocked(root: &Path, st: &mut AppState, owner: &str) {
+            let before = serde_json::to_value(&*st).unwrap();
+            let error = install_bundle(root, st).unwrap_err().to_string();
+            assert_eq!(error, format!("cannot replace addon folder QuestieTrace: it belongs to {owner}"));
+            assert_eq!(serde_json::to_value(&*st).unwrap(), before);
+            let dir = root.join("Interface/AddOns");
+            assert_eq!(fs::read_to_string(dir.join("QuestieTrace/local.lua")).unwrap(), "keep this file");
+            assert!(!dir.join("QuestieDB").exists());
+            if st.installed.contains_key(QUESTIE) {
+                assert!(fs::read_to_string(dir.join("Questie/Questie.toc")).unwrap().contains("## Version: 1"));
+            } else {
+                assert!(!dir.join("Questie").exists());
+            }
+        }
+
+        fn check_legacy_switch(case: &str, bundle: bool, extra: &str, owner: &str) {
+            let first = fixture(&format!("{case}-first"), "");
+            let mut original = retired_pair(&first);
+            if bundle {
+                install_bundle(&first, &mut original).unwrap();
+            }
+            let second = fixture(case, extra);
+            add_questie(&second, &mut AppState::default());
+            // The old selector changed only the path. Use the old wire format even
+            // when the current app writes additional evidence of folder ownership.
+            let legacy = serde_json::json!({
+                "install_path": second,
+                "installed": original.installed,
+                "pinned": ["cat:other"]
+            });
+            fs::write(second.join("state.json"), serde_json::to_vec(&legacy).unwrap()).unwrap();
+            let mut st = AppState::load_from(&second);
+            assert_eq!(st.install_path.as_deref(), second.to_str());
+            assert!(st.pinned.contains("cat:other"));
+
+            let error = install_bundle(&second, &mut st).unwrap_err().to_string();
+            assert_eq!(error, format!("cannot replace addon folder QuestieTrace: it belongs to {owner}"));
+            let addons = second.join("Interface/AddOns");
+            assert_eq!(fs::read_to_string(addons.join("QuestieTrace/local.lua")).unwrap(), "keep this file");
+            assert!(fs::read_to_string(addons.join("Questie/Questie.toc")).unwrap().contains("## Version: 1"));
+            assert!(!addons.join("QuestieDB").exists());
+
+            // Neither row may offer permanent removal, even after saving the migration.
+            st.save_to(&second).unwrap();
+            let st = AppState::load_from(&second);
+            assert!(st.installed.is_empty());
+            let rows = build_packages(&st, &catalog::bundled(), &wow::scan_addons(&second));
+            assert!(rows.iter().all(|p| !p.managed));
+            assert_eq!(rows.iter().find(|p| p.key == QUESTIE).unwrap().folders, ["Questie"]);
+            assert_eq!(rows.iter().find(|p| p.key == owner).unwrap().folders, ["QuestieTrace"]);
+            fs::remove_dir_all(first).unwrap();
+            fs::remove_dir_all(second).unwrap();
+        }
+
+        #[test]
+        fn legacy_switch_retired_record_cannot_claim_idless_trace() {
+            check_legacy_switch("legacy-retired", false, "", "folder:QuestieTrace");
+        }
+
+        #[test]
+        fn legacy_switch_retired_record_cannot_claim_curse_trace() {
+            check_legacy_switch("legacy-retired-cf", false, "## X-Curse-Project-ID: 1695789\n", "curse:1695789");
+        }
+
+        #[test]
+        fn legacy_switch_bundle_record_cannot_claim_idless_trace() {
+            check_legacy_switch("legacy-bundle", true, "", "folder:QuestieTrace");
+        }
+
+        #[test]
+        fn legacy_switch_bundle_record_cannot_claim_curse_trace() {
+            check_legacy_switch("legacy-bundle-cf", true, "## X-Curse-Project-ID: 1695789\n", "curse:1695789");
+        }
+
+        #[test]
+        fn retired_trace_handover_is_local_to_the_selected_game() {
+            let first = fixture("retired-first", "");
+            let second = fixture("retired-second", "");
+            let settings = first.join("settings");
+            // The old settings format has just the selected path and its records.
+            retired_pair(&first).save_to(&settings).unwrap();
+            let mut st = AppState::load_from(&settings);
+            st.select_install(second.to_str().unwrap().into());
+            st.save_to(&settings).unwrap();
+            let mut st = AppState::load_from(&settings);
+            assert!(st.installed.is_empty());
+            assert_blocked(&second, &mut st, "folder:QuestieTrace");
+            st.select_install(first.to_str().unwrap().into());
+            assert!(st.installed.contains_key(RETIRED));
+            install_bundle(&first, &mut st).unwrap();
+            assert!(!st.installed.contains_key(RETIRED));
+            fs::remove_dir_all(first).unwrap();
+            fs::remove_dir_all(second).unwrap();
+        }
+
+        #[test]
+        fn a_recorded_bundle_cannot_claim_another_games_trace() {
+            let first = fixture("bundle-first", "");
+            let second = fixture("bundle-second", "## X-Curse-Project-ID: 1695789\n");
+            let mut st = retired_pair(&first);
+            install_bundle(&first, &mut st).unwrap();
+            st.select_install(second.to_str().unwrap().into());
+            // Questie itself also exists here, but it was installed manually.
+            add_questie(&second, &mut AppState::default());
+            let rows = build_packages(&st, &catalog::bundled(), &wow::scan_addons(&second));
+            assert_eq!(rows.iter().find(|p| p.key == QUESTIE).unwrap().folders, ["Questie"]);
+            let addons = second.join("Interface/AddOns");
+            for _ in 0..2 {
+                let error = install_bundle(&second, &mut st).unwrap_err().to_string();
+                assert_eq!(error, "cannot replace addon folder QuestieTrace: it belongs to curse:1695789");
+                assert!(st.installed.is_empty());
+                assert_eq!(fs::read_to_string(addons.join("QuestieTrace/local.lua")).unwrap(), "keep this file");
+                assert!(!addons.join("QuestieDB").exists());
+                st.select_install(first.to_str().unwrap().into());
+                install_bundle(&first, &mut st).unwrap();
+                st.select_install(second.to_str().unwrap().into());
+            }
+            fs::remove_dir_all(first).unwrap();
+            fs::remove_dir_all(second).unwrap();
+        }
+
+        #[tokio::test]
+        async fn switching_games_during_an_install_never_transfers_its_claims() {
+            let first = fixture("in-flight-first", "");
+            let second = fixture("in-flight-second", "");
+            let mut st = retired_pair(&first);
+            let app = fixture_app(&st);
+            let rows = scan_packages(&app).await.unwrap();
+            let trace = rows.iter().find(|p| p.key == RETIRED).unwrap();
+            app.state.lock().await.select_install(second.to_str().unwrap().into());
+            let error = install_from(&app, &st, RETIRED, trace.source.as_ref().unwrap(), None, false).await.unwrap_err();
+            assert!(error.contains("selected game changed"));
+            // The disk selection is checked again under the lock after download.
+            let error = install_bundle(&second, &mut st).unwrap_err().to_string();
+            assert!(error.contains("selected game changed"));
+            // If the selection changes after placement, its record still goes to the first game.
+            st.select_install(second.to_str().unwrap().into());
+            st.change_install(first.to_str().unwrap(), |st| record_install(st, QUESTIE, &Installed {
+                folders: vec!["Questie".into(), "QuestieTrace".into()], ..Default::default()
+            }));
+            assert_eq!(st.install_path.as_deref(), second.to_str());
+            assert_blocked(&second, &mut st, "folder:QuestieTrace");
+            st.select_install(first.to_str().unwrap().into());
+            assert!(!st.installed.contains_key(RETIRED));
+            assert_eq!(st.installed[QUESTIE].folders, ["Questie", "QuestieTrace"]);
+            fs::remove_dir_all(first).unwrap();
+            fs::remove_dir_all(second).unwrap();
+        }
+
+        #[tokio::test]
+        async fn cached_database_match_protects_the_same_folders_at_scan_and_placement() {
+            let root = std::env::temp_dir().join(format!("af-fingerprint-db-{}", std::process::id()));
+            let install = root.to_str().unwrap();
+            let addons = addons_dir(install);
+            for name in ["Questie", "QuestieDB"] {
+                let dir = addons.join(name);
+                fs::create_dir_all(&dir).unwrap();
+                fs::write(dir.join(format!("{name}.toc")), format!("## Title: {name}\n## Version: 1\n")).unwrap();
+            }
+            let local = addons.join("QuestieDB/local.lua");
+            fs::write(&local, "keep this file").unwrap();
+            let mut st = AppState::default();
+            st.select_install(install.into());
+            let cat = catalog::bundled();
+            assert_eq!(build_packages(&st, &cat, &wow::scan_addons(&root)).len(), 1);
+            let asked = [("QuestieDB".into(), 123)];
+            let hit = FolderMatch { mod_id: 555, file_name: "QuestieDB.zip".into() };
+            sources::curseforge::remember_matches(install, &asked, HashMap::from([("questiedb".into(), hit)]));
+            assert!(sources::curseforge::folder_match(root.join("other").to_str().unwrap(), "QuestieDB").is_none());
+            for pin in [true, false] {
+                if pin {
+                    st.pinned.insert("curse:555".into());
+                } else {
+                    st.pinned.clear();
+                    st.ignored.insert("curse:555".into());
+                }
+                let rows = scan_packages(&fixture_app(&st)).await.unwrap();
+                let db = rows.iter().find(|p| p.key == "curse:555").unwrap();
+                assert_eq!(db.folders, ["QuestieDB"]);
+                assert_eq!((db.pinned, db.ignored), (pin, !pin));
+                let before = serde_json::to_value(&st).unwrap();
+                let error = install_bundle(&root, &mut st).unwrap_err().to_string();
+                assert_eq!(error, "cannot replace addon folder QuestieDB: it belongs to curse:555");
+                assert_eq!(serde_json::to_value(&st).unwrap(), before);
+                assert_eq!(fs::read_to_string(&local).unwrap(), "keep this file");
+                assert!(fs::read_to_string(addons.join("Questie/Questie.toc")).unwrap().contains("## Version: 1"));
+                assert!(!addons.join("QuestieTrace").exists());
+            }
+            sources::curseforge::remember_matches(install, &asked, HashMap::new());
+            fs::remove_dir_all(root).unwrap();
+        }
+
+        async fn check_database_hold_after_restart(pin: bool) {
+            let root = std::env::temp_dir().join(format!("af-db-hold-{pin}-{}", std::process::id()));
+            let settings = root.join("settings");
+            let first = root.join("first");
+            let second = root.join("second");
+            for game in [&first, &second] {
+                for name in ["Questie", "QuestieDB"] {
+                    let dir = game.join("Interface/AddOns").join(name);
+                    fs::create_dir_all(&dir).unwrap();
+                    fs::write(dir.join(format!("{name}.toc")), format!("## Title: {name}\n## Version: 1\n")).unwrap();
+                }
+            }
+            let install = first.to_str().unwrap();
+            let addons = addons_dir(install);
+            let local = addons.join("QuestieDB/local.lua");
+            fs::write(&local, "keep this file").unwrap();
+            let mut st = AppState::default();
+            st.select_install(install.into());
+            let asked = [("QuestieDB".into(), fingerprint::folder_fingerprint(&addons.join("QuestieDB")).unwrap())];
+            let hit = FolderMatch { mod_id: 555, file_name: "QuestieDB.zip".into() };
+            sources::curseforge::remember_matches(install, &asked, HashMap::from([("questiedb".into(), hit)]));
+            let rows = scan_packages(&fixture_app(&st)).await.unwrap();
+            let db = rows.iter().find(|p| p.key == "curse:555").unwrap();
+            assert_eq!(db.folders, ["QuestieDB"]);
+            let held = if pin { &mut st.pinned } else { &mut st.ignored };
+            held.insert(db.key.clone());
+            st.save_to(&settings).unwrap();
+
+            // Restart with no lookup result, then switch games and return.
+            sources::curseforge::remember_matches(install, &asked, HashMap::new());
+            let mut st = AppState::load_from(&settings);
+            st.select_install(second.to_str().unwrap().into());
+            st.save_to(&settings).unwrap();
+            let rows = scan_packages(&fixture_app(&st)).await.unwrap();
+            assert_eq!(rows.iter().find(|p| p.key == QUESTIE).unwrap().folders, ["Questie", "QuestieDB"]);
+            let mut st = AppState::load_from(&settings);
+            st.select_install(install.into());
+            st.save_to(&settings).unwrap();
+            let rows = scan_packages(&fixture_app(&st)).await.unwrap();
+            let before = serde_json::to_value(&st).unwrap();
+            let error = install_bundle(&first, &mut st).unwrap_err().to_string();
+            assert_eq!(error, "cannot replace addon folder QuestieDB: it belongs to curse:555");
+            assert_eq!(serde_json::to_value(&st).unwrap(), before);
+            assert_eq!(fs::read_to_string(&local).unwrap(), "keep this file");
+            assert!(fs::read_to_string(addons.join("Questie/Questie.toc")).unwrap().contains("## Version: 1"));
+            assert!(!addons.join("QuestieTrace").exists());
+            let db = rows.iter().find(|p| p.key == "curse:555").unwrap();
+            assert_eq!(db.folders, ["QuestieDB"]);
+            assert_eq!((db.pinned, db.ignored), (pin, !pin));
+            assert!(!db.managed);
+
+            // A later match for the whole bundle must not undo the saved hold.
+            let bundle = FolderMatch { mod_id: 334372, file_name: "Questie.zip".into() };
+            sources::curseforge::remember_matches(install, &asked, HashMap::from([("questiedb".into(), bundle)]));
+            assert_eq!(install_bundle(&first, &mut st).unwrap_err().to_string(), error);
+            assert_eq!(fs::read_to_string(&local).unwrap(), "keep this file");
+            sources::curseforge::remember_matches(install, &asked, HashMap::new());
+
+            // Releasing the last hold must not leave a permanent ownership claim.
+            st.pinned.remove(&db.key);
+            st.ignored.remove(&db.key);
+            st.save_to(&settings).unwrap();
+            let mut st = AppState::load_from(&settings);
+            install_bundle(&first, &mut st).unwrap();
+            fs::remove_dir_all(root).unwrap();
+        }
+
+        #[tokio::test]
+        async fn pinned_fingerprint_only_questiedb_survives_restart_and_game_switch() {
+            check_database_hold_after_restart(true).await;
+        }
+
+        #[tokio::test]
+        async fn ignored_fingerprint_only_questiedb_survives_restart_and_game_switch() {
+            check_database_hold_after_restart(false).await;
+        }
+
+        #[test]
+        fn retired_trace_keeps_its_identity_until_the_bundle_is_placed() {
+            let root = fixture("handover", "");
+            let mut st = retired_pair(&root);
+            let before = build_packages(&st, &catalog::bundled(), &wow::scan_addons(&root));
+            assert_eq!(before.len(), 2);
+            let trace = before.iter().find(|p| p.key == RETIRED).unwrap();
+            assert_eq!(trace.name, "QuestieTrace");
+            assert_eq!(trace.source, Some(Source::Github("Questie/QuestieTrace".into())));
+            assert_eq!(installed_catalog_ids(before), ["questie"]);
+            // After handover a later bundle can update its own Trace folder.
+            for _ in 0..2 {
+                install_bundle(&root, &mut st).unwrap();
+                assert!(!st.installed.contains_key(RETIRED));
+                let rows = build_packages(&st, &catalog::bundled(), &wow::scan_addons(&root));
+                assert_eq!(rows.len(), 1);
+                assert_eq!(rows[0].key, QUESTIE);
+                assert_eq!(rows[0].folders, ["Questie", "QuestieDB", "QuestieTrace"]);
+                assert_eq!(rows[0].installed_version.as_deref(), Some("2"));
+            }
+            fs::remove_dir_all(root).unwrap();
+        }
+
+        #[test]
+        fn pinned_retired_trace_blocks_the_bundle() {
+            let root = fixture("pinned", "");
+            let mut st = retired_pair(&root);
+            st.pinned.insert(RETIRED.into());
+            assert_blocked(&root, &mut st, "cat:questie-trace (pinned)");
+            fs::remove_dir_all(root).unwrap();
+        }
+
+        #[test]
+        fn ignored_retired_trace_blocks_the_bundle() {
+            let root = fixture("ignored", "");
+            let mut st = retired_pair(&root);
+            st.ignored.insert(RETIRED.into());
+            assert_blocked(&root, &mut st, "cat:questie-trace (ignored)");
+            fs::remove_dir_all(root).unwrap();
+        }
+
+        fn check_standalone(case: &str, extra: &str, key: &str) {
+            let root = fixture(case, extra);
+            let mut st = AppState::default();
+            st.select_install(root.to_str().unwrap().into());
+            let rows = build_packages(&st, &catalog::bundled(), &wow::scan_addons(&root));
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0].key, key);
+            assert_eq!(rows[0].name, "QuestieTrace");
+            assert!(!matches!(rows[0].source, Some(Source::Github(_))));
+            assert!(installed_catalog_ids(rows).is_empty());
+            assert_blocked(&root, &mut st, key);
+            add_questie(&root, &mut st);
+            let rows = build_packages(&st, &catalog::bundled(), &wow::scan_addons(&root));
+            assert_eq!(rows.len(), 2);
+            assert_eq!(rows.iter().find(|p| p.key == QUESTIE).unwrap().folders, ["Questie"]);
+            assert_blocked(&root, &mut st, key);
+            fs::remove_dir_all(root).unwrap();
+        }
+
+        #[test]
+        fn standalone_trace_with_its_own_curse_id_blocks_install_and_update() {
+            check_standalone("curse", "## X-Curse-Project-ID: 1695789\n", "curse:1695789");
+        }
+
+        #[test]
+        fn standalone_trace_without_source_ids_blocks_install_and_update() {
+            check_standalone("no-id", "", "folder:QuestieTrace");
+        }
+
+        #[test]
+        fn trace_alone_cannot_resurrect_questie_from_a_record_or_fingerprint() {
+            let root = fixture("leftover", "## X-Website: https://github.com/Questie/Questie\n");
+            let mut st = AppState::default();
+            st.installed.insert(QUESTIE.into(), Installed {
+                source: "github".into(), source_id: "Questie/Questie".into(),
+                folders: vec!["Questie".into(), "QuestieTrace".into()], ..Default::default()
+            });
+            let mut folders = wow::scan_addons(&root);
+            apply_matches(&mut folders, |_| Some(FolderMatch { mod_id: 334372, file_name: "Questie.zip".into() }));
+            let rows = build_packages(&st, &catalog::bundled(), &folders);
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0].name, "QuestieTrace");
+            assert_eq!(rows[0].key, "folder:QuestieTrace");
+            assert!(rows[0].source.is_none() && rows[0].curse_id.is_none());
+            assert!(installed_catalog_ids(rows).is_empty());
+            fs::remove_dir_all(root).unwrap();
+        }
+
+        fn missing_primary(case: &str) -> (PathBuf, AppState) {
+            let root = fixture(case, "");
+            let mut st = retired_pair(&root);
+            install_bundle(&root, &mut st).unwrap();
+            fs::remove_dir_all(root.join("Interface/AddOns/Questie")).unwrap();
+            (root, st)
+        }
+
+        fn check_replaced_trace(case: &str, extra: &str, owner: &str) {
+            let (root, mut st) = missing_primary(case);
+            let addons = root.join("Interface/AddOns");
+            st.save_to(&root).unwrap();
+            // An external uninstall leaves the old record intact. A new folder
+            // at the same path is not the original bundle's detached Trace.
+            fs::remove_dir_all(addons.join("QuestieDB")).unwrap();
+            fs::remove_dir_all(addons.join("QuestieTrace")).unwrap();
+            fixture(case, extra);
+            st = AppState::load_from(&root);
+            let before = serde_json::to_value(&st).unwrap();
+            let error = install_bundle(&root, &mut st).unwrap_err().to_string();
+            assert_eq!(error, format!("cannot replace addon folder QuestieTrace: it belongs to {owner}"));
+            assert!(!addons.join("Questie").exists());
+            assert!(!addons.join("QuestieDB").exists());
+            assert_eq!(serde_json::to_value(&st).unwrap(), before);
+            assert_eq!(fs::read_to_string(addons.join("QuestieTrace/local.lua")).unwrap(), "keep this file");
+
+            // Manually restoring just the primary must not adopt Trace either.
+            add_questie(&root, &mut AppState::default());
+            let rows = build_packages(&st, &catalog::bundled(), &wow::scan_addons(&root));
+            assert_eq!(rows.iter().find(|p| p.key == QUESTIE).unwrap().folders, ["Questie"]);
+            assert_blocked(&root, &mut st, owner);
+            fs::remove_dir_all(root).unwrap();
+        }
+
+        #[test]
+        fn external_removal_then_idless_trace_blocks_reinstall() {
+            check_replaced_trace("replaced-idless", "", "folder:QuestieTrace");
+        }
+
+        #[test]
+        fn external_removal_then_curse_trace_blocks_reinstall() {
+            check_replaced_trace("replaced-curse", "## X-Curse-Project-ID: 1695789\n", "curse:1695789");
+        }
+
+        #[test]
+        fn recorded_components_without_questie_are_recyclable_and_allow_reinstall() {
+            for (case, remaining) in [
+                ("both-left", &["QuestieDB", "QuestieTrace"][..]),
+                ("db-left", &["QuestieDB"][..]),
+                ("trace-left", &["QuestieTrace"][..]),
+            ] {
+                let (root, mut st) = missing_primary(case);
+                let addons = root.join("Interface/AddOns");
+                // The bundle ships these TOCs: files changed after placement would
+                // make QuestieTrace a separate addon.
+                install_bundle_with(&root, &mut st, |_| "## Title: Questie\n## X-Wago-ID: qv634BKb\n\
+                    ## X-Website: https://github.com/Questie/Questie".into()).unwrap();
+                fs::remove_dir_all(addons.join("Questie")).unwrap();
+                for name in ["QuestieDB", "QuestieTrace"] {
+                    if !remaining.contains(&name) {
+                        fs::remove_dir_all(addons.join(name)).unwrap();
+                    }
+                }
+                let mut folders = wow::scan_addons(&root);
+                apply_matches(&mut folders, |_| Some(FolderMatch { mod_id: 334372, file_name: "Questie.zip".into() }));
+                let rows = build_packages(&st, &catalog::bundled(), &folders);
+                assert_eq!(rows.len(), remaining.len());
+                for (p, name) in rows.iter().zip(remaining) {
+                    assert_eq!(p.key, format!("folder:{name}"));
+                    assert_eq!(p.name, *name);
+                    assert!(!p.managed && p.catalog_id.is_none() && p.source.is_none() && p.curse_id.is_none());
+                    check_recycle_ownership(&st, &rows, p).unwrap();
+                }
+                install_bundle(&root, &mut st).unwrap();
+                let rows = build_packages(&st, &catalog::bundled(), &wow::scan_addons(&root));
+                assert_eq!(rows.len(), 1);
+                assert_eq!(rows[0].key, QUESTIE);
+                assert_eq!(rows[0].folders, ["Questie", "QuestieDB", "QuestieTrace"]);
+                fs::remove_dir_all(root).unwrap();
+            }
+        }
+
+        #[test]
+        fn held_trace_remnant_and_new_standalone_trace_cannot_be_overwritten() {
+            let (root, mut st) = missing_primary("recycled");
+            let addons = root.join("Interface/AddOns");
+            fs::remove_dir_all(addons.join("QuestieDB")).unwrap();
+            let trace = addons.join("QuestieTrace");
+            fs::write(trace.join("local.lua"), "keep this file").unwrap();
+            let rows = build_packages(&st, &catalog::bundled(), &wow::scan_addons(&root));
+            let p = &rows[0];
+            assert_eq!(p.key, "folder:QuestieTrace");
+            let verify_hold = |st: &mut AppState| {
+                let error = install_bundle(&root, st).unwrap_err().to_string();
+                assert!(error.contains("it belongs to folder:QuestieTrace"), "{error}");
+                assert_eq!(fs::read_to_string(trace.join("local.lua")).unwrap(), "keep this file");
+            };
+            for key in [p.key.as_str(), QUESTIE] {
+                st.pinned.insert(key.into());
+                verify_hold(&mut st);
+                st.pinned.remove(key);
+                st.ignored.insert(key.into());
+                verify_hold(&mut st);
+                st.ignored.remove(key);
+            }
+            check_recycle_ownership(&st, &rows, p).unwrap();
+            // Stand in for the OS Recycle Bin with a move inside the fixture.
+            fs::rename(&trace, root.join("recycled")).unwrap();
+            forget_removed_components(&mut st, &p.folders);
+            assert!(!st.installed[QUESTIE].folders.contains(&"QuestieTrace".to_string()));
+            fs::create_dir(&trace).unwrap();
+            fs::write(trace.join("QuestieTrace.toc"), TRACE_TOC).unwrap();
+            fs::write(trace.join("local.lua"), "standalone").unwrap();
+            let error = install_bundle(&root, &mut st).unwrap_err().to_string();
+            assert!(error.contains("it belongs to folder:QuestieTrace"));
+            assert_eq!(fs::read_to_string(trace.join("local.lua")).unwrap(), "standalone");
+            fs::remove_dir_all(root).unwrap();
+        }
+
+        /// Upgrades from the released build 48, and the copies of Questie's extra
+        /// folders that can turn up beside a recorded bundle.
+        mod upgrades {
+            use super::*;
+            use serde_json::json;
+
+            const BUNDLE_VERSION: &str = "Questie-v12.23.1+v1.1.20";
+            const TRACE_CURSE: &str = "## X-Curse-Project-ID: 1695789\n";
+
+            fn game(case: &str) -> PathBuf {
+                let root = std::env::temp_dir().join(format!("af-b48-{case}-{}", std::process::id()));
+                let _ = fs::remove_dir_all(&root);
+                fs::create_dir_all(root.join("Interface/AddOns")).unwrap();
+                root
+            }
+
+            fn addon(root: &Path, name: &str, version: &str, extra: &str) -> PathBuf {
+                let dir = root.join("Interface/AddOns").join(name);
+                fs::create_dir_all(&dir).unwrap();
+                fs::write(dir.join(format!("{name}.toc")), format!("## Title: {name}\n## Version: {version}\n{extra}")).unwrap();
+                fs::write(dir.join("core.lua"), format!("-- {name} {version}")).unwrap();
+                dir
+            }
+
+            fn bundle(root: &Path) {
+                addon(root, "Questie", "12.23.1", "## X-Curse-Project-ID: 334372\n## RequiredDeps: QuestieDB\n");
+                addon(root, "QuestieDB", "1.1.20", "");
+                addon(root, "QuestieTrace", "1.18.0", "");
+            }
+
+            fn record(source: &str, id: &str, version: &str, folders: &[&str], at: u64) -> serde_json::Value {
+                json!({ "source": source, "source_id": id, "version": version, "folders": folders, "installed_at": at })
+            }
+
+            fn bundle_record(at: u64) -> serde_json::Value {
+                json!({ QUESTIE: record("github", "Questie/Questie", BUNDLE_VERSION, &["Questie", "QuestieDB", "QuestieTrace"], at) })
+            }
+
+            /// Exactly the fields build 48 wrote, then this build's own save and a restart.
+            fn upgrade(root: &Path, installed: serde_json::Value, pinned: &[&str], ignored: &[&str]) -> AppState {
+                let settings = root.join("settings");
+                fs::create_dir_all(&settings).unwrap();
+                fs::write(settings.join("state.json"), serde_json::to_vec_pretty(&json!({
+                    "install_path": root, "wago_key": null, "installed": installed,
+                    "allow_prerelease": false, "pinned": pinned, "ignored": ignored,
+                    "skip_self_update": null, "last_seen_build": 48, "auto_update": false,
+                    "dismissed_live_hint": null, "skip_auto_backup": false, "last_auto_backup": 0
+                })).unwrap()).unwrap();
+                AppState::load_from(&settings).save_to(&settings).unwrap();
+                restart(&AppState::load_from(&settings), root)
+            }
+
+            fn restart(st: &AppState, root: &Path) -> AppState {
+                let settings = root.join("settings");
+                st.clone().save_to(&settings).unwrap();
+                AppState::load_from(&settings)
+            }
+
+            fn rows(st: &AppState) -> Vec<Package> {
+                let install = st.install_path.as_deref().unwrap();
+                build_packages(st, &catalog::bundled(), &scan_with_matches(install, st.held_questie_db()))
+            }
+
+            fn row(st: &AppState, key: &str) -> Package {
+                let all = rows(st);
+                all.iter().find(|p| p.key == key).cloned().unwrap_or_else(|| {
+                    panic!("no {key} in {:?}", all.iter().map(|p| (&p.key, &p.folders)).collect::<Vec<_>>())
+                })
+            }
+
+            fn place(root: &Path, st: &AppState, key: &str, src: &Source, folders: &[&str]) -> anyhow::Result<install::Placed> {
+                let zip = root.join("other.zip");
+                write_zip(&zip, folders);
+                let _lock = install::lock_addons(&root.join("Interface/AddOns"))?;
+                place_package_locked(&zip, root.to_str().unwrap(), st, &catalog::bundled(), key, src)
+            }
+
+            fn write_zip(zip: &Path, folders: &[&str]) {
+                let mut archive = zip::ZipWriter::new(fs::File::create(zip).unwrap());
+                for name in folders {
+                    archive.start_file(format!("{name}/{name}.toc"), zip::write::SimpleFileOptions::default()).unwrap();
+                    writeln!(archive, "## Title: {name}\n## Version: 3").unwrap();
+                }
+                archive.finish().unwrap();
+            }
+
+            fn refused(result: anyhow::Result<impl std::fmt::Debug>, folder: &str, owner: &str) {
+                assert_eq!(result.unwrap_err().to_string(), format!("cannot replace addon folder {folder}: it belongs to {owner}"));
+            }
+
+            fn check_ordinary_upgrade(case: &str, untouched: bool) {
+                let root = game(case);
+                addon(&root, "Plater", "v600", "");
+                let demo = addon(&root, "MyDemo", "1.4", "");
+                if !untouched {
+                    // Changed since the install, or a different game than it was for.
+                    addon(&root, "Plater", "v600", "## Notes: edited\n");
+                }
+                let at = if untouched { state::now_secs() } else { state::now_secs() - 86_400 };
+                let mut st = upgrade(&root, json!({
+                    "cat:plater": record("curse", "100547", "Plater-v600", &["Plater"], at),
+                    "github:someone/MyDemo": record("github", "someone/MyDemo", "1.4", &["MyDemo"], at),
+                }), &["github:someone/MyDemo"], &[]);
+                for _ in 0..2 {
+                    let plater = row(&st, "cat:plater");
+                    assert_eq!(plater.source, Some(Source::Curse(100547)), "the chosen source is kept");
+                    assert_eq!(plater.installed_version.as_deref(), Some("Plater-v600"));
+                    let mine = row(&st, "github:someone/MyDemo");
+                    assert_eq!(mine.source, Some(Source::Github("someone/MyDemo".into())), "the updater is kept");
+                    assert!(mine.pinned);
+                    // Only files that are still what was installed may be deleted outright.
+                    for p in [&plater, &mine] {
+                        assert_eq!(p.managed, untouched);
+                        assert_eq!(owned_folders(&st, p).is_empty(), !untouched);
+                    }
+                    assert_eq!(key_for_source(&catalog::bundled(), &st, &Source::Github("Someone/mydemo".into()), None), "github:someone/MyDemo");
+                    let other = Source::Github("else/Pack".into());
+                    refused(place(&root, &st, "github:else/Pack", &other, &["MyDemo"]), "MyDemo", "github:someone/MyDemo");
+                    assert_eq!(fs::read_to_string(demo.join("core.lua")).unwrap(), "-- MyDemo 1.4");
+                    st = restart(&st, &root);
+                }
+                // An older build finds its whole list again.
+                let saved: serde_json::Value = serde_json::from_slice(&fs::read(root.join("settings/state.json")).unwrap()).unwrap();
+                assert_eq!(saved["installed"].as_object().unwrap().len(), 2);
+
+                // The next update makes it an ordinary record, and leaves the other alone.
+                let src = Source::Curse(100547);
+                let placed = place(&root, &st, "cat:plater", &src, &["Plater"]).unwrap();
+                record_placement(&mut st, "cat:plater", &Installed { source: "curse".into(), source_id: "100547".into(),
+                    version: "Plater-v601".into(), folders: placed.folders, installed_at: state::now_secs() }, None);
+                let st = restart(&st, &root);
+                assert!(row(&st, "cat:plater").managed);
+                assert_eq!(row(&st, "cat:plater").installed_version.as_deref(), Some("Plater-v601"));
+                assert!(row(&st, "github:someone/MyDemo").pinned);
+                fs::remove_dir_all(root).unwrap();
+            }
+
+            #[test]
+            fn an_untouched_b48_installation_stays_managed() {
+                check_ordinary_upgrade("untouched", true);
+            }
+
+            #[test]
+            fn a_changed_b48_installation_keeps_its_identity_but_not_the_right_to_delete() {
+                check_ordinary_upgrade("changed", false);
+            }
+
+            #[test]
+            fn b48_records_follow_to_another_game_without_authority_over_its_files() {
+                let (first, second) = (game("shared-first"), game("shared-second"));
+                addon(&first, "MyDemo", "1.4", "");
+                addon(&second, "MyDemo", "1.2", "");
+                let key = "github:someone/MyDemo";
+                let mut st = upgrade(&first, json!({ key: record("github", "someone/MyDemo", "1.4", &["MyDemo"], state::now_secs()) }), &[key], &[]);
+                // The copy in the other game is older than the record.
+                let old = std::time::SystemTime::now() - std::time::Duration::from_secs(86_400);
+                for file in ["MyDemo.toc", "core.lua"] {
+                    fs::File::options().write(true).open(second.join("Interface/AddOns/MyDemo").join(file)).unwrap().set_modified(old).unwrap();
+                }
+                st.select_install(second.to_str().unwrap().into());
+                let mut st = restart(&st, &first);
+                let copy = row(&st, key);
+                assert_eq!(copy.source, Some(Source::Github("someone/MyDemo".into())));
+                assert_eq!(copy.installed_version.as_deref(), Some("1.2"), "the record's version is the other game's");
+                assert!(copy.pinned && !copy.managed && owned_folders(&st, &copy).is_empty());
+                st.select_install(first.to_str().unwrap().into());
+                assert!(row(&restart(&st, &first), key).managed);
+                for root in [first, second] { fs::remove_dir_all(root).unwrap(); }
+            }
+
+            #[test]
+            fn a_b48_bundle_and_its_remnants_update_normally() {
+                for (case, left) in [
+                    ("complete", &["Questie", "QuestieDB", "QuestieTrace"][..]),
+                    ("trace", &["QuestieTrace"][..]),
+                    ("db", &["QuestieDB"][..]),
+                    ("both", &["QuestieDB", "QuestieTrace"][..]),
+                ] {
+                    // With a wrong clock only the versions tie the folders to the record.
+                    for wrong_clock in [false, true] {
+                        let root = game(&format!("bundle-{case}-{wrong_clock}"));
+                        bundle(&root);
+                        for name in ["Questie", "QuestieDB", "QuestieTrace"].iter().filter(|n| !left.contains(n)) {
+                            fs::remove_dir_all(root.join("Interface/AddOns").join(name)).unwrap();
+                        }
+                        let mut installed = bundle_record(state::now_secs());
+                        if wrong_clock {
+                            installed[QUESTIE]["installed_at"] = 0.into();
+                            installed[QUESTIE]["version"] = "2".into();
+                            for name in left { addon(&root, name, "2", ""); }
+                        }
+                        let mut st = upgrade(&root, installed, &[], &[]);
+                        if case == "complete" {
+                            assert_eq!(row(&st, QUESTIE).folders, left, "{case}");
+                        }
+                        install_bundle(&root, &mut st).unwrap_or_else(|e| panic!("{case} {wrong_clock}: {e}"));
+                        let st = restart(&st, &root);
+                        assert_eq!(rows(&st).len(), 1, "{case}");
+                        assert_eq!(row(&st, QUESTIE).folders, ["Questie", "QuestieDB", "QuestieTrace"]);
+                        fs::remove_dir_all(root).unwrap();
+                    }
+                }
+            }
+
+            #[test]
+            fn a_separate_trace_beside_a_b48_bundle_is_not_adopted() {
+                for (case, extra, owner) in [("plain", "", "folder:QuestieTrace"), ("curse", TRACE_CURSE, "curse:1695789")] {
+                    let root = game(&format!("beside-{case}"));
+                    bundle(&root);
+                    let trace = addon(&root, "QuestieTrace", "1.18.0", extra);
+                    fs::write(trace.join("local.lua"), "keep this file").unwrap();
+                    let later = std::time::SystemTime::now() + std::time::Duration::from_secs(3600);
+                    fs::File::options().write(true).open(trace.join("local.lua")).unwrap().set_modified(later).unwrap();
+                    let mut st = upgrade(&root, bundle_record(state::now_secs()), &[], &[]);
+                    assert!(!row(&st, QUESTIE).folders.contains(&"QuestieTrace".to_string()));
+                    refused(install_bundle(&root, &mut st), "QuestieTrace", owner);
+                    assert_eq!(fs::read_to_string(trace.join("local.lua")).unwrap(), "keep this file");
+                    // The way out: move the separate copy to the Recycle Bin.
+                    let all = rows(&st);
+                    check_recycle_ownership(&st, &all, all.iter().find(|p| p.key == owner).unwrap()).unwrap();
+                    fs::remove_dir_all(root).unwrap();
+                }
+            }
+
+            #[test]
+            fn held_databases_are_protected_without_a_fingerprint() {
+                for (case, pinned, ignored, owner) in [
+                    ("pinned", &["curse:555"][..], &[][..], "curse:555"),
+                    ("ignored", &[][..], &["curse:555"][..], "curse:555"),
+                    ("github", &["github:someone/QuestieDB"][..], &[][..], "github:someone/QuestieDB"),
+                    ("folder", &["folder:QuestieDB"][..], &[][..], "folder:QuestieDB"),
+                ] {
+                    let root = game(&format!("db-{case}"));
+                    addon(&root, "Questie", "1", "## RequiredDeps: QuestieDB\n");
+                    let db = addon(&root, "QuestieDB", "1", "");
+                    fs::write(db.join("local.lua"), "keep this file").unwrap();
+                    let installed = if case == "github" {
+                        json!({ owner: record("github", "someone/QuestieDB", "1", &["QuestieDB"], state::now_secs() - 86_400) })
+                    } else {
+                        json!({})
+                    };
+                    let mut st = upgrade(&root, installed, pinned, ignored);
+                    let held = row(&st, owner);
+                    assert_eq!(held.folders, ["QuestieDB"]);
+                    assert_eq!((held.pinned, held.ignored), (!pinned.is_empty(), !ignored.is_empty()));
+                    refused(install_bundle(&root, &mut st), "QuestieDB", owner);
+                    assert_eq!(fs::read_to_string(db.join("local.lua")).unwrap(), "keep this file");
+                    if case != "github" {
+                        st.pinned.clear();
+                        st.ignored.clear();
+                        install_bundle(&root, &mut restart(&st, &root)).unwrap();
+                    }
+                    fs::remove_dir_all(root).unwrap();
+                }
+            }
+
+            #[test]
+            fn a_database_pinned_after_the_fingerprints_are_gone_is_protected() {
+                let root = game("db-cold-pin");
+                addon(&root, "Questie", "1", "");
+                let db = addon(&root, "QuestieDB", "1", "");
+                let mut st = AppState::default();
+                st.select_install(root.to_str().unwrap().into());
+                // As the CLI does it: `check` and `pin` are separate processes.
+                let mut st = restart(&st, &root);
+                st.pinned.insert("curse:555".into());
+                let mut st = restart(&st, &root);
+                refused(install_bundle(&root, &mut st), "QuestieDB", "curse:555");
+                assert!(db.join("core.lua").exists());
+                fs::remove_dir_all(root).unwrap();
+            }
+
+            #[test]
+            fn a_hold_on_another_curseforge_addon_does_not_block_questie() {
+                let root = game("db-other-hold");
+                addon(&root, "Questie", "1", "");
+                addon(&root, "QuestieDB", "1", "");
+                addon(&root, "Bagnon", "1", "## X-Curse-Project-ID: 777\n");
+                let mut st = upgrade(&root, json!({}), &["curse:777"], &[]);
+                assert_eq!(row(&st, QUESTIE).folders, ["Questie", "QuestieDB"]);
+                install_bundle(&root, &mut st).unwrap();
+                fs::remove_dir_all(root).unwrap();
+            }
+
+            fn check_trace_unpacked_over_a_bundle(case: &str, extra: &str, owner: &str) {
+                for primary in [true, false] {
+                    let root = game(&format!("over-{case}-{primary}"));
+                    let mut st = AppState::default();
+                    st.select_install(root.to_str().unwrap().into());
+                    install_bundle(&root, &mut st).unwrap();
+                    let trace = addon(&root, "QuestieTrace", "2", extra);
+                    fs::write(trace.join("local.lua"), "keep this file").unwrap();
+                    if !primary {
+                        fs::remove_dir_all(root.join("Interface/AddOns/Questie")).unwrap();
+                    }
+                    let mut st = restart(&st, &root);
+                    if primary {
+                        assert!(!owned_folders(&st, &row(&st, QUESTIE)).contains(&"QuestieTrace".to_string()));
+                    }
+                    assert_eq!(row(&st, owner).folders, ["QuestieTrace"]);
+                    refused(install_bundle(&root, &mut st), "QuestieTrace", owner);
+                    assert_eq!(fs::read_to_string(trace.join("local.lua")).unwrap(), "keep this file");
+                    // It can still be removed on purpose, and then Questie updates.
+                    let all = rows(&st);
+                    check_recycle_ownership(&st, &all, all.iter().find(|p| p.key == owner).unwrap()).unwrap();
+                    fs::rename(&trace, root.join("recycled")).unwrap();
+                    forget_removed_components(&mut st, &["QuestieTrace".into()]);
+                    install_bundle(&root, &mut st).unwrap();
+                    fs::remove_dir_all(root).unwrap();
+                }
+            }
+
+            #[test]
+            fn an_idless_trace_unpacked_over_the_bundled_one_is_kept() {
+                check_trace_unpacked_over_a_bundle("plain", "", "folder:QuestieTrace");
+            }
+
+            #[test]
+            fn a_curseforge_trace_unpacked_over_the_bundled_one_is_kept() {
+                check_trace_unpacked_over_a_bundle("curse", TRACE_CURSE, "curse:1695789");
+            }
+
+            fn local_zip(root: &Path, st: &mut AppState, folders: &[&str]) {
+                let (zip, addons) = (root.join("local.zip"), root.join("Interface/AddOns"));
+                write_zip(&zip, folders);
+                let plan = install::local_zip(&zip, &addons, None).unwrap();
+                let _lock = install::lock_addons(&addons).unwrap();
+                let placed = install::install_local_zip_locked(&zip, &addons, &plan).unwrap();
+                record_local_zip(st, &placed, &wow::scan_addons(root));
+            }
+
+            #[test]
+            fn a_local_bundle_zip_still_updates_from_the_catalogue() {
+                for recorded in [true, false] {
+                    let root = game(&format!("zip-bundle-{recorded}"));
+                    let mut st = AppState::default();
+                    st.select_install(root.to_str().unwrap().into());
+                    if recorded {
+                        install_bundle(&root, &mut st).unwrap();
+                    }
+                    local_zip(&root, &mut st, &["Questie", "QuestieDB", "QuestieTrace"]);
+                    let mut st = restart(&st, &root);
+                    let questie = row(&st, QUESTIE);
+                    assert_eq!(questie.folders, ["Questie", "QuestieDB", "QuestieTrace"]);
+                    assert_eq!(questie.installed_version.as_deref(), Some("3"));
+                    assert_eq!(questie.managed, recorded);
+                    install_bundle(&root, &mut st).unwrap();
+                    fs::remove_dir_all(root).unwrap();
+                }
+            }
+
+            #[test]
+            fn a_local_trace_zip_is_separate_and_removable() {
+                let root = game("zip-trace");
+                let mut st = AppState::default();
+                st.select_install(root.to_str().unwrap().into());
+                install_bundle(&root, &mut st).unwrap();
+                local_zip(&root, &mut st, &["QuestieTrace"]);
+                let mut st = restart(&st, &root);
+                assert_eq!(row(&st, QUESTIE).installed_version.as_deref(), Some("2"), "not QuestieTrace's version");
+                refused(install_bundle(&root, &mut st), "QuestieTrace", "folder:QuestieTrace");
+                let all = rows(&st);
+                check_recycle_ownership(&st, &all, all.iter().find(|p| p.key == "folder:QuestieTrace").unwrap()).unwrap();
+                fs::remove_dir_all(root).unwrap();
+            }
+
+            #[test]
+            fn retired_trace_holds_stay_on_the_trace_after_an_upgrade() {
+                for (pin, extra, at) in [(true, "", None), (false, TRACE_CURSE, None), (true, TRACE_CURSE, Some(86_400)), (false, "", Some(0))] {
+                    let root = game(&format!("retired-hold-{pin}-{}", at.is_some()));
+                    addon(&root, "Questie", "1", "");
+                    let trace = addon(&root, "QuestieTrace", "1.18.0", extra);
+                    // Build 48 gave a Trace installed by hand the catalogue's key too.
+                    let installed = match at {
+                        Some(age) => json!({ RETIRED: record("github", "Questie/QuestieTrace", "1.18.0", &["QuestieTrace"], state::now_secs() - age) }),
+                        None => json!({}),
+                    };
+                    let (pinned, ignored) = if pin { (&[RETIRED][..], &[][..]) } else { (&[][..], &[RETIRED][..]) };
+                    let mut st = upgrade(&root, installed, pinned, ignored);
+                    let held = row(&st, RETIRED);
+                    assert_eq!((held.pinned, held.ignored), (pin, !pin));
+                    assert_eq!(held.folders, ["QuestieTrace"]);
+                    refused(install_bundle(&root, &mut st), "QuestieTrace", &format!("{RETIRED} ({})", if pin { "pinned" } else { "ignored" }));
+                    assert!(trace.join("core.lua").exists());
+                    fs::remove_dir_all(root).unwrap();
+                }
+            }
+
+            #[test]
+            fn unrelated_packages_cannot_replace_a_trace_they_do_not_own() {
+                let root = game("unrelated");
+                let trace = addon(&root, "QuestieTrace", "1.18.0", "");
+                fs::write(trace.join("local.lua"), "keep this file").unwrap();
+                let old = state::now_secs() - 86_400;
+                let st = upgrade(&root, json!({ RETIRED: record("github", "Questie/QuestieTrace", "1", &["QuestieTrace"], old) }), &[], &[]);
+                let pack = Source::Github("else/Pack".into());
+                refused(place(&root, &st, "github:else/Pack", &pack, &["Pack", "QuestieTrace"]), "QuestieTrace", "folder:QuestieTrace");
+                assert_eq!(fs::read_to_string(trace.join("local.lua")).unwrap(), "keep this file");
+                assert!(!root.join("Interface/AddOns/Pack").exists());
+                // Asking for QuestieTrace itself still installs it, unless it is held.
+                let own = Source::Github("Questie/QuestieTrace".into());
+                let key = key_for_source(&catalog::bundled(), &st, &own, None);
+                let mut held = st.clone();
+                held.pinned.insert("folder:QuestieTrace".into());
+                refused(place(&root, &held, &key, &own, &["QuestieTrace"]), "QuestieTrace", "folder:QuestieTrace");
+                place(&root, &st, &key, &own, &["QuestieTrace"]).unwrap();
+                fs::remove_dir_all(root).unwrap();
+            }
+
+            #[test]
+            fn a_link_inside_the_bundled_trace_does_not_make_it_separate() {
+                // ForeverSVFix links SavedVariables, which change all the time, into addons.
+                let root = game("linked");
+                let mut st = AppState::default();
+                st.select_install(root.to_str().unwrap().into());
+                install_bundle(&root, &mut st).unwrap();
+                let saved = root.join("SavedVariables");
+                fs::create_dir_all(&saved).unwrap();
+                fs::write(saved.join("QuestieTrace.lua"), "data").unwrap();
+                let link = root.join("Interface/AddOns/QuestieTrace/ForeverSVFixData");
+                #[cfg(windows)]
+                {
+                    use std::os::windows::process::CommandExt;
+                    let native = |p: &Path| p.to_string_lossy().replace('/', "\\");
+                    let made = std::process::Command::new("cmd").creation_flags(0x08000000)
+                        .args(["/c", "mklink", "/J", &native(&link), &native(&saved)]).output().unwrap();
+                    assert!(made.status.success(), "mklink failed: {}", String::from_utf8_lossy(&made.stderr));
+                }
+                #[cfg(not(windows))]
+                std::os::unix::fs::symlink(&saved, &link).unwrap();
+                assert_eq!(row(&st, QUESTIE).folders, ["Questie", "QuestieDB", "QuestieTrace"]);
+                install_bundle(&root, &mut st).unwrap();
+                assert_eq!(fs::read_to_string(saved.join("QuestieTrace.lua")).unwrap(), "data");
+                fs::remove_dir_all(root).unwrap();
+            }
+        }
     }
 
     #[test]
@@ -3683,6 +5040,66 @@ mod tests {
         assert_eq!(deps, vec!["Titan", "!BugGrabber"]);
         assert_eq!(tr.missing_deps[0].catalog_id.as_deref(), Some("titan"));
         assert!(tr.missing_deps[1].catalog_id.is_none());
+    }
+
+    fn scan_twitch(case: &str, extra_toc: &str) -> Vec<AddonFolder> {
+        let root = std::env::temp_dir().join(format!("af-twitch-{case}-{}", std::process::id()));
+        let dir = root.join("Interface").join("AddOns").join("TwitchEmotes");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("TwitchEmotes.toc"),
+            format!("## Title: Twitch Emotes\n## Interface: 16001\n## Version: 1\n{extra_toc}")).unwrap();
+        let folders = wow::scan_addons(&root);
+        std::fs::remove_dir_all(&root).unwrap();
+        assert_eq!(folders.len(), 1);
+        folders
+    }
+
+    fn assert_twitch_link_only(state: &AppState, folders: &[AddonFolder]) {
+        let packages = build_packages(state, &catalog::bundled(), folders);
+        assert_eq!(packages.len(), 1);
+        let p = &packages[0];
+        assert_eq!(p.catalog_id.as_deref(), Some("twitch-emotes-forever"));
+        assert_eq!(p.managed, !state.installed.is_empty());
+        assert_eq!(p.source, None);
+        assert_eq!(p.curse_id, None);
+        assert_eq!(p.status, "link-only");
+        assert_eq!(p.source_label, "GitHub");
+        assert_eq!(p.source_url.as_deref(), Some("https://github.com/TheMizeGuy/WowForeverTwitchEmotes/releases/latest"));
+        assert!(p.notice.as_deref().is_some_and(|n| n.contains("1.3 GB")));
+        assert!(p.note.is_empty());
+        assert!(!p.update_available);
+    }
+
+    #[test]
+    fn twitch_emotes_stays_link_only_after_a_recorded_github_install() {
+        let folders = scan_twitch("recorded", "");
+        for key in ["cat:twitch-emotes-forever", "github:TheMizeGuy/WowForeverTwitchEmotes"] {
+            let mut state = AppState::default();
+            state.installed.insert(key.into(), Installed {
+                source: "github".into(), source_id: "TheMizeGuy/WowForeverTwitchEmotes".into(),
+                folders: vec!["TwitchEmotes".into()], ..Default::default()
+            });
+            assert_twitch_link_only(&state, &folders);
+        }
+    }
+
+    #[test]
+    fn twitch_emotes_stays_link_only_with_a_github_url_in_the_toc() {
+        let mut folders = scan_twitch("toc", "## X-Website: https://github.com/TheMizeGuy/WowForeverTwitchEmotes\n");
+        assert!(matches!(pick_source(None, &folders[0], None), Some(Source::Github(_))));
+        assert_twitch_link_only(&AppState::default(), &folders);
+        // A cached fingerprint must not change the link to CurseForge either.
+        apply_matches(&mut folders, |_| Some(FolderMatch { mod_id: 7, file_name: "Twitch.zip".into() }));
+        assert_twitch_link_only(&AppState::default(), &folders);
+    }
+
+    #[test]
+    fn pasted_or_imported_twitch_repo_is_link_only_before_download() {
+        let cat = catalog::bundled();
+        let old = Source::Github("themizeguy/WowForeverTwitchEmotes".into());
+        assert!(check_catalog_download(&cat, &old).unwrap_err().contains("1.3 GB"));
+        assert!(check_catalog_download(&cat, &Source::Github("Questie/Questie".into())).is_ok());
+        assert!(check_catalog_download(&cat, &Source::Github("author/custom".into())).is_ok());
     }
 
     #[test]

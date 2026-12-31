@@ -222,6 +222,7 @@ function badge(p) {
     "curse-update": "Update on CurseForge",
     error: failedUpdate(p) ? "Update failed" : "Error",
     "curse-only": "CurseForge only",
+    "link-only": "Link only",
     "no-source": "No source",
     "no-key": "Needs Wago key",
     unknown: "Not checked",
@@ -236,7 +237,7 @@ function badge(p) {
   return `<span class="badge ${p.status}">${p.status === "checking" ? '<span class="spinner"></span> ' : ""}${map[p.status] || p.status}</span>`;
 }
 
-const installedStatusOrder = { error: 0, update: 1, "curse-update": 1.5, checking: 2, unknown: 3, ok: 4, "curse-only": 5, "no-key": 6, "no-source": 7 };
+const installedStatusOrder = { error: 0, update: 1, "curse-update": 1.5, checking: 2, unknown: 3, ok: 4, "curse-only": 5, "link-only": 5, "no-key": 6, "no-source": 7 };
 const installedStatusRank = (p) => p.status === "update" && p.pinned ? 8 : installedStatusOrder[p.status] ?? 8;
 
 function installedSourceLabel(p) {
@@ -331,9 +332,9 @@ function renderInstalled() {
             : `<span class="muted">${esc(sourceLabel || "—")}</span>`;
           // A link-only row has a source we are not allowed to download from,
           // so it never offers Install or Update.
-          const canUpdate = p.source && !["no-key", "curse-only", "curse-update"].includes(p.status);
+          const canUpdate = p.source && !["no-key", "curse-only", "curse-update", "link-only"].includes(p.status);
           const retry = failedUpdate(p);
-          const btnLabel = retry ? "Retry" : p.status === "update" ? "Update" : p.managed ? "Reinstall" : "Install";
+          const btnLabel = retry ? "Retry" : p.status === "update" ? "Update" : p.managed || p.recorded ? "Reinstall" : "Install";
           const noteCls = p.status === "error" ? "note err" : p.status === "curse-update" ? "note warn" : "note";
           const notice = p.notice ? `<div class="note warn">${esc(p.notice)}</div>` : "";
           const edition = p.wrong_edition ? `<div class="note warn">These files are for ${esc(p.wrong_edition)}, so the game won't load them. Remove it and install the version for your game.</div>` : "";
@@ -345,7 +346,7 @@ function renderInstalled() {
             : "";
           const entry = catalog.find((c) => c.id === p.catalog_id);
           const sub = esc(entry?.category || p.author || `${p.folders.length} folder${p.folders.length === 1 ? "" : "s"}`);
-          return `<div class="item ${p.ignored ? "ignored" : ""} ${p.status === "no-source" || p.status === "curse-only" ? "dim" : ""}" data-key="${esc(p.key)}">
+          return `<div class="item ${p.ignored ? "ignored" : ""} ${["no-source", "curse-only", "link-only"].includes(p.status) ? "dim" : ""}" data-key="${esc(p.key)}">
         <div class="c-name">${iconTile("p", p.key, p.name)}<div class="nm-wrap"><button class="nm addon-detail" data-package-detail="${esc(p.key)}" aria-haspopup="dialog" title="View addon details">${esc(p.name)}</button>${flags ? `<span class="flags">${flags}</span>` : ""}${sub ? `<div class="sub-line">${sub}</div>` : ""}</div></div>
         <div class="c-src">${src}</div>
         <div class="c-status">${badge(p)}${p.remote_prerelease && p.status === "update" ? ' <span class="badge pre">beta</span>' : ""}</div>
@@ -476,9 +477,12 @@ $("installed-list").addEventListener("click", async (e) => {
   if (act === "remove") {
     // AddonForge did not put this one there, so the removal is reversible.
     const bin = settings?.recycle_label || "Recycle Bin";
+    const why = p.recorded
+      ? `Its files have changed since an older AddonForge installed <b>${esc(p.name)}</b>, or came from somewhere else.`
+      : `AddonForge didn't install <b>${esc(p.name)}</b>.`;
     const ok = p.managed
       ? await confirmModal(`<p>Remove <b>${esc(p.name)}</b>?</p><p class="muted">Deletes: ${esc(p.folders.join(", "))}.<br>Your saved settings for it (in WTF) are left alone.</p>`, "Remove")
-      : await confirmModal(`<p>AddonForge didn't install <b>${esc(p.name)}</b>.</p><p class="muted">Move ${esc(p.folders.join(", "))} to the ${esc(bin)}? Your saved settings for it (in WTF) are kept.</p>`, `Move to ${bin}`);
+      : await confirmModal(`<p>${why}</p><p class="muted">Move ${esc(p.folders.join(", "))} to the ${esc(bin)}? Your saved settings for it (in WTF) are kept.</p>`, `Move to ${bin}`);
     if (!ok) return;
     setBusy(true);
     try {
@@ -496,8 +500,9 @@ $("installed-list").addEventListener("click", async (e) => {
 function explainError(err) {
   const s = String(err);
   if (s.startsWith("SAFETY:")) return s.replace("SAFETY: refused, ", "Refused for safety: ");
-  const conflict = s.match(/^cannot replace addon folder (.+?): it belongs to [^\r\n]+$/);
-  if (conflict) return `The ${conflict[1]} folder is treated as a separate addon, so AddonForge left it in place.`;
+  const conflict = s.match(/^cannot replace addon folder (.+?): it belongs to [^\r\n]+?(?: \((pinned|ignored)\))?$/);
+  if (conflict?.[2]) return `The ${conflict[1]} addon is ${conflict[2]}, so AddonForge left its folder in place.`;
+  if (conflict) return `The ${conflict[1]} folder is treated as a separate addon, so AddonForge left it in place. If you don't need that copy, remove it from the list and try again.`;
   return s;
 }
 
@@ -512,7 +517,15 @@ async function updateOne(p, allowNonForever = false, { bulk = false } = {}) {
     const fresh = await invoke("update_package", { key: p.key, allowNonForever });
     const i = packages.findIndex((x) => x.key === p.key);
     if (i >= 0) packages[i] = fresh;
-    if (!bulk) toast(svfixReminder(`${fresh.name} is now ${fresh.installed_version || "installed"}${leftOut(fresh.skipped)}`));
+    if (!bulk) {
+      // A bundle can take over folders from a retired addon. Refresh the
+      // other rows only when their ownership has changed.
+      const folders = new Set(fresh.folders.map((f) => f.toLowerCase()));
+      if (packages.some((other) => other.key !== fresh.key && other.folders.some((f) => folders.has(f.toLowerCase())))) {
+        await rescan(true, [fresh]);
+      }
+      toast(svfixReminder(`${fresh.name} is now ${fresh.installed_version || "installed"}${leftOut(fresh.skipped)}`));
+    }
     return "updated";
   } catch (err) {
     if (String(err) === "NOT_FOREVER") {
@@ -557,6 +570,8 @@ async function rescan(keepStatus = false, resolved = []) {
 
 function mergeStatus(fresh, old, resolved = []) {
   return fresh.map((f) => {
+    // A catalogue change can withdraw an updater without changing the files.
+    if (f.status === "link-only") return f;
     const r = resolved.find((x) => x && x.key === f.key);
     if (r) return r;
     const o = old.find((x) => x.key === f.key);
@@ -715,7 +730,7 @@ function mergedRanking() {
 function sortedCatalog(rows) {
   const { by, descending } = browseSort();
   const direction = descending ? -1 : 1;
-  const source = (e) => installSources(e)[0]?.label || (e.wago ? "Wago" : e.wowi ? "WoWInterface" : e.tukui ? "TukUI" : "CurseForge");
+  const source = (e) => installSources(e)[0]?.label || sourceLabel(e);
   return rows.sort((a, b) => {
     if (by === "name") return direction * byAddonName(a, b);
     let compared;
@@ -786,7 +801,7 @@ function catalogRowHtml(e) {
             ? `<select class="src-pick" aria-label="Install from">${srcs.map((s) => `<option value="${s.kind}">${esc(s.label)}</option>`).join("")}</select>`
             : srcs.length === 1
               ? `<a href="#" data-url="${esc(srcs[0].url)}">${esc(srcs[0].title || srcs[0].label)}</a>`
-              : `<a href="#" data-url="${esc(entryUrl(e) || "#")}">${esc(e.wago ? "Wago" : e.wowi ? "WoWInterface" : e.tukui ? "TukUI" : "CurseForge only")}</a>`;
+              : `<a href="#" data-url="${esc(entryUrl(e) || "#")}">${esc(sourceLabel(e, "CurseForge only"))}</a>`;
           return `<div class="item" data-id="${esc(e.id)}">
             <div class="c-name clickable" data-detail="${esc(e.id)}" title="Details">${iconTile("c", e.id, e.name)}<div class="nm-wrap"><span class="nm">${esc(e.name)}</span><span class="flags">${fv}${e.installed ? ` <span class="badge stamped ok">${mark("check", "installed")}</span>` : ""}</span><div class="sub-line" title="${esc(e.desc || "")}">${esc(e.desc || "")}</div></div></div>
             <div class="c-cat muted">${esc(e.category || "")}</div>
@@ -802,7 +817,11 @@ function renderBrowseList() {
   renderSortHeadings();
   const q = $("browse-filter").value.trim().toLowerCase();
   const type = typeFor($("browse-cat").value);
-  const rows = sortedCatalog(catalog.filter((e) => catalogMatchesType(e, type) && (!q || `${e.name} ${e.desc} ${e.category} ${e.github || ""}`.toLowerCase().includes(q))));
+  const repo = q ? githubRepoFrom($("browse-filter").value) : null;
+  // Pasting the releases URL should find the manual link, with no direct install offer.
+  const manual = repo && catalog.find((e) => !e.github && !e.curse && !e.wago && !e.wowi && !e.tukui
+    && e.url && githubRepoFrom(e.url)?.toLowerCase() === repo.toLowerCase());
+  const rows = sortedCatalog(catalog.filter((e) => catalogMatchesType(e, type) && (!q || e === manual || `${e.name} ${e.desc} ${e.category} ${e.github || ""}`.toLowerCase().includes(q))));
   let html;
   if (mergedRanking() && curse.rows.length) {
     // CurseForge pages arrive in download order. A catalogue row that would
@@ -821,8 +840,7 @@ function renderBrowseList() {
   }
   $("browse-list").innerHTML = html || `<div class="empty${q ? " slim" : ""}">${q ? "Nothing in the catalogue matches." : "Nothing here."}</div>`;
   $("browse-summary").textContent = q || type ? `${rows.length} of ${catalog.length}` : `${catalog.length} in the catalogue${curse.total ? ` \u00b7 ${curse.total.toLocaleString()} more on CurseForge` : ""}`;
-  const repo = q ? githubRepoFrom($("browse-filter").value) : null;
-  $("gh-offer").classList.toggle("hidden", !repo);
+  $("gh-offer").classList.toggle("hidden", !repo || !!manual);
   if (repo) $("gh-offer-repo").textContent = repo;
   setBusy(busy);
 }
@@ -856,8 +874,12 @@ let detailId = null;
 let detailSeq = 0;
 let detailEntry = null;
 let detailFocus = null;
-function sourceLabel(e) {
-  return e.github ? `GitHub \u00b7 ${e.github}` : e.wago ? "Wago" : e.wowi ? "WoWInterface" : e.tukui ? "TukUI" : "CurseForge";
+function sourceLabel(e, curseLabel = "CurseForge") {
+  if (e.github) return `GitHub \u00b7 ${e.github}`;
+  if (e.wago) return "Wago";
+  if (e.wowi) return "WoWInterface";
+  if (e.tukui) return "TukUI";
+  return e.url && githubRepoFrom(e.url) ? "GitHub" : curseLabel;
 }
 function entryUrl(e) {
   // Never a link-only addon's CurseForge project page: its main Download
