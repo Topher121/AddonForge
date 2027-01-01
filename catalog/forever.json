@@ -2026,6 +2026,19 @@
       "url": "https://www.curseforge.com/wow/addons/itemtree",
       "forever": true,
       "added": "2026-11-13"
+    },
+    {
+      "id": "craftmans-helper",
+      "name": "Craftman's Helper",
+      "desc": "Tracks your Craftsman's Writs and crates and plans the fastest delivery route.",
+      "category": "Quests",
+      "curse": 1800165,
+      "folders": [
+        "CraftmansHelper"
+      ],
+      "url": "https://www.curseforge.com/wow/addons/craftmans-writ-helper",
+      "forever": true,
+      "added": "2027-01-01"
     }
   ],
   "bundles": [
