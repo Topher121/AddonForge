@@ -35,8 +35,17 @@ pub fn key() -> Option<String> {
 }
 
 pub fn available() -> bool {
+    // A test with a stand-in server needs no key: see `base` and `request`.
+    #[cfg(test)]
+    if STAND_IN.get() {
+        return true;
+    }
     key().is_some()
 }
+
+// Per thread, so tests running alongside still see a build without a key.
+#[cfg(test)]
+thread_local!(pub(crate) static STAND_IN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) });
 
 /// Where API requests go. Test builds never reach the live API: they get a
 /// dead local address unless a test points them at its own stand-in.
@@ -369,6 +378,15 @@ fn installed_files() -> &'static Mutex<FileMap> {
 pub fn folder_files(install: &str, folder: &str) -> Vec<InstalledFile> {
     let key = Path::new(install).join(folder.to_ascii_lowercase());
     installed_files().lock().ok().and_then(|m| m.get(&key).map(|(_, f)| f.clone())).unwrap_or_default()
+}
+
+/// Drop the installed files looked up for folders that have just been replaced.
+pub fn forget_files(install: &str, folders: &[String]) {
+    if let Ok(mut map) = installed_files().lock() {
+        for folder in folders {
+            map.remove(&Path::new(install).join(folder.to_ascii_lowercase()));
+        }
+    }
 }
 
 /// A folder that changed since it was looked up is no longer that file, even

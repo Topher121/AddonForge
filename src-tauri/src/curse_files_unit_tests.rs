@@ -65,10 +65,14 @@ async fn file_ids_decide_and_names_are_the_fallback() {
     // The source can't say which file it offers: names again.
     assert!(!checked(&game, row(), offered("LFGForever.zip", None)));
 
-    // Installed by AddonForge: its record speaks, not an earlier lookup.
+    // Installed by AddonForge: the looked-up file counts until it is replaced.
     let mut managed = row();
     managed.managed = true;
-    assert!(installed_curse_files(game.0.to_str().unwrap(), &managed).is_empty());
+    let install = game.0.to_str().unwrap();
+    assert_eq!(installed_curse_files(install, &managed)[0].file_id, 10);
+    sources::curseforge::forget_files(install, &["LFGForever".into()]);
+    assert!(installed_curse_files(install, &managed).is_empty());
+    look_up(&game, vec![game.release(7, 10, "LFGForever.zip", &["LFGForever"])], &[], &["LFGForever"]).await;
     // A match for a different project says nothing about this row.
     assert!(installed_curse_files(game.0.to_str().unwrap(), &curse_row(&game.state(), &game, "LFGForever", 8)).is_empty());
 }
@@ -162,6 +166,7 @@ fn which_folders_are_fingerprinted() {
         match p.folders[0].as_str() {
             "Curse" => p.source = Some(Source::Curse(1)),
             "Held" => (p.source, p.ignored) = (Some(Source::Curse(2)), true),
+            // Our own CurseForge install keeps no file id, so it is asked about.
             "Mine" => (p.source, p.managed) = (Some(Source::Curse(3)), true),
             "Other" => p.source = Some(Source::Wowi(4)),
             _ => {}
@@ -169,5 +174,5 @@ fn which_folders_are_fingerprinted() {
     }
     let (discover, known) = fingerprint_targets(&pkgs);
     assert_eq!(discover, ["Unknown"]);
-    assert_eq!(known, ["Curse"]);
+    assert_eq!(known, ["Curse", "Mine"]);
 }
