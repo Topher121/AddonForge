@@ -746,6 +746,11 @@ fn apply_remote(pkg: &mut Package, mut remote: Remote, vouched: Option<bool>) {
 
 /// Is the offered release the installed one? File ids decide when both are
 /// known (names repeat across releases); otherwise the version names do.
+///
+/// A fingerprint covers an addon's code only, so a release that changed nothing
+/// else looks like the installed one. For our own installs the record says which
+/// was placed: if it names one of the files on disk and not the offered one, the
+/// offered one is still an update.
 fn same_release<'a>(
     pkg: &'a Package,
     local: impl Iterator<Item = &'a str>,
@@ -755,10 +760,19 @@ fn same_release<'a>(
     let mut installed_ids = pkg.installed_curse.iter().map(|f| f.file_id).filter(|id| *id > 0).peekable();
     if let Some(id) = offered_file {
         if installed_ids.peek().is_some() {
-            return installed_ids.any(|installed| installed == id);
+            if !installed_ids.any(|installed| installed == id) {
+                return false;
+            }
+            if !pkg.managed {
+                return true;
+            }
+            let recorded: Vec<&str> = local.collect();
+            return recorded.iter().any(|v| sources::same_version(v, offered))
+                || !recorded.iter().any(|v| pkg.installed_curse.iter().any(|f| sources::same_version(v, &f.name)));
         }
     }
-    local.chain(pkg.installed_curse.iter().map(|f| f.name.as_str()))
+    // Our own installs are named by their record alone.
+    local.chain(pkg.installed_curse.iter().filter(|_| !pkg.managed).map(|f| f.name.as_str()))
         .any(|v| sources::same_version(v, offered))
 }
 
@@ -968,7 +982,10 @@ fn place_package_locked(
         protected
     };
     release_retired_entry_folders(&mut protected, st, cat, entry);
-    install::place_locked(zip, &addons, &protected, entry.is_some_and(|e| e.id == "questie"))
+    let placed = install::place_locked(zip, &addons, &protected, entry.is_some_and(|e| e.id == "questie"))?;
+    // What was looked up in these folders is no longer what is in them.
+    sources::curseforge::forget_files(install, &placed.folders);
+    Ok(placed)
 }
 
 fn record_placement(st: &mut AppState, key: &str, rec: &Installed, trace_marker: Option<String>) {
@@ -1551,19 +1568,16 @@ async fn scan_game(app: &App, st: &AppState) -> Result<Vec<Package>, String> {
     Ok(pkgs)
 }
 
-/// The installed file of an unmanaged CurseForge row: of those the primary
-/// folder is found in, the ones that hold the most of the row's folders. If the
-/// primary folder matched nothing (edited, say), the other folders' files give
-/// version names but no exact file. What AddonForge installed is on record,
-/// and a lookup from before that is stale.
+/// The installed file of a CurseForge row: of those the primary folder is found
+/// in, the ones that hold the most of the row's folders. If the primary folder
+/// matched nothing (edited, say), the other folders' files give version names
+/// but no exact file. What AddonForge installed has its version name on record,
+/// so there only an exact file adds anything.
 fn installed_curse_files(install: &str, pkg: &Package) -> Vec<sources::curseforge::InstalledFile> {
     let Some(Source::Curse(id)) = pkg.source else { return Vec::new() };
-    if pkg.managed {
-        return Vec::new();
-    }
     let files = |folder: &str| {
         let mut found = sources::curseforge::folder_files(install, folder);
-        found.retain(|f| f.mod_id == id);
+        found.retain(|f| f.mod_id == id && (!pkg.managed || f.file_id > 0));
         found
     };
     let all: Vec<_> = pkg.folders.iter().map(|f| files(f)).collect();
@@ -1572,6 +1586,9 @@ fn installed_curse_files(install: &str, pkg: &Package) -> Vec<sources::curseforg
     let most = primary.iter().map(covered).max().unwrap_or(0);
     primary.retain(|f| covered(f) == most);
     if primary.is_empty() {
+        if pkg.managed {
+            return Vec::new();
+        }
         return all.into_iter().flatten()
             .map(|f| sources::curseforge::InstalledFile { file_id: 0, ..f })
             .collect();
@@ -1580,8 +1597,8 @@ fn installed_curse_files(install: &str, pkg: &Package) -> Vec<sources::curseforg
 }
 
 /// Which folders an update check fingerprints: those that need to be told which
-/// project they are, and those of unmanaged CurseForge rows, which only need
-/// their installed file.
+/// project they are, and those of CurseForge rows, which only need their
+/// installed file. That includes our own installs: their records keep no file id.
 fn fingerprint_targets(pkgs: &[Package]) -> (Vec<String>, Vec<String>) {
     let (mut discover, mut known) = (Vec::new(), Vec::new());
     for p in pkgs {
@@ -1589,12 +1606,13 @@ fn fingerprint_targets(pkgs: &[Package]) -> (Vec<String>, Vec<String>) {
         let has = |name: &str| p.folders.iter().any(|f| f.eq_ignore_ascii_case(name));
         // Questie moves to CurseForge once its database is matched there, which
         // may only happen in this same request.
-        let curse = matches!(p.source, Some(Source::Curse(_))) || (p.curse_id.is_some() && has("Questie"));
+        let curse = matches!(p.source, Some(Source::Curse(_)))
+            || (!p.managed && p.curse_id.is_some() && has("Questie"));
         for f in &p.folders {
             // QuestieDB too, unless we installed it: CurseForge ships it separately.
             if unknown || (!p.managed && f.eq_ignore_ascii_case("QuestieDB")) {
                 discover.push(f.clone());
-            } else if curse && !p.managed && !p.ignored {
+            } else if curse && !p.ignored {
                 known.push(f.clone());
             }
         }

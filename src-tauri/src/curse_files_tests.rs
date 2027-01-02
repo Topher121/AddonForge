@@ -1,11 +1,28 @@
 //! Issue #15, end to end: a real update check over a fixture game folder,
-//! against a local stand-in for the CurseForge API. Builds without a key have
-//! CurseForge switched off, so there these return early; run them with any
-//! value in `ADDONFORGE_CURSEFORGE_KEY`.
+//! against a local stand-in for the CurseForge API. `end_to_end!` switches
+//! CurseForge on for each of these tests alone, so they need no key.
 
 use super::*;
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Read, Write};
+
+/// Tests that run with CurseForge switched on. The game folder is read on a
+/// blocking thread, so the switch goes on every thread the test's runtime
+/// starts, as well as the test's own (`StandIn::start`).
+macro_rules! end_to_end {
+    ($($(#[$note:meta])* async fn $name:ident() $body:block)*) => {$(
+        $(#[$note])*
+        #[test]
+        fn $name() {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .on_thread_start(|| sources::curseforge::STAND_IN.set(true))
+                .build()
+                .unwrap()
+                .block_on(async $body)
+        }
+    )*};
+}
 
 /// A release file on the stand-in: project, file id, name, folders it holds.
 #[derive(Clone)]
@@ -32,6 +49,7 @@ pub(super) struct StandIn {
 
 impl Drop for StandIn {
     fn drop(&mut self) {
+        sources::curseforge::STAND_IN.set(false);
         *sources::curseforge::TEST_BASE.lock().unwrap_or_else(|e| e.into_inner()) = None;
     }
 }
@@ -82,6 +100,7 @@ impl StandIn {
             }
         });
         *sources::curseforge::TEST_BASE.lock().unwrap_or_else(|e| e.into_inner()) = Some(format!("http://{address}/v1"));
+        sources::curseforge::STAND_IN.set(true);
         StandIn { requests, _alone: alone }
     }
 
@@ -211,11 +230,29 @@ fn releases(game: &Game, installed: impl Fn(u64) -> u64) -> Vec<Release> {
     out
 }
 
-#[tokio::test]
+// Addons AddonForge installed itself. Their projects are this file's own, so
+// nothing cached by another test answers.
+
+/// A saved state as build 0.4.4-b48 writes it: source, project, version name,
+/// folders and time. No file id. Each install is (folder, project, version).
+fn managed_by_b48(game: &Game, installs: &[(&str, u64, &str)]) -> AppState {
+    let installed: serde_json::Map<String, Value> = installs.iter()
+        .map(|(folder, project, version)| (format!("curse:{project}"), json!({
+            "source": "curse", "source_id": project.to_string(), "version": version,
+            "folders": [folder], "installed_at": 1_798_000_000u64,
+        })))
+        .collect();
+    serde_json::from_value(json!({ "install_path": game.0.to_str().unwrap(), "installed": installed })).unwrap()
+}
+
+fn outcome<'a>(pkgs: &'a [Package], folder: &str) -> (&'a str, bool) {
+    let p = row(pkgs, folder);
+    (p.status.as_str(), p.update_available)
+}
+
+end_to_end! {
+
 async fn the_four_reported_files_are_up_to_date_after_one_combined_request() {
-    if !sources::curseforge::available() {
-        return;
-    }
     let game = reported_game("reported");
     let server = StandIn::start(releases(&game, |id| id), offers(true));
     let pkgs = check(&app(&game.state())).await;
@@ -235,11 +272,7 @@ async fn the_four_reported_files_are_up_to_date_after_one_combined_request() {
     assert_eq!(unknown.status, "ok");
 }
 
-#[tokio::test]
 async fn an_older_file_with_the_same_name_is_still_an_update() {
-    if !sources::curseforge::available() {
-        return;
-    }
     // The TOC says what the offered name says too: only the ids differ.
     let game = reported_game("same-name");
     game.write("LFGForever", "## Version: LFGForever\n## X-Curse-Project-ID: 1707849");
@@ -251,11 +284,7 @@ async fn an_older_file_with_the_same_name_is_still_an_update() {
     }
 }
 
-#[tokio::test]
 async fn pinned_and_ignored_rows_keep_their_marks_and_ignored_ones_are_not_asked_about() {
-    if !sources::curseforge::available() {
-        return;
-    }
     let game = reported_game("held");
     let server = StandIn::start(releases(&game, |id| id), offers(true));
     let mut st = game.state();
@@ -268,11 +297,7 @@ async fn pinned_and_ignored_rows_keep_their_marks_and_ignored_ones_are_not_asked
     assert!(!server.fingerprint_requests()[0].contains(&(game.fp("ForeverDungeonJournal") as u64)));
 }
 
-#[tokio::test]
 async fn link_only_downloads_compare_file_ids_too() {
-    if !sources::curseforge::available() {
-        return;
-    }
     // Projects of their own, so nothing cached by another test answers.
     let game = Game::new("optout", &[
         ("SameFile", "## Version: 1.0\n## X-Curse-Project-ID: 880001"),
@@ -288,11 +313,7 @@ async fn link_only_downloads_compare_file_ids_too() {
     assert_eq!(row(&pkgs, "OldFile").status, "curse-update");
 }
 
-#[tokio::test]
 async fn link_only_downloads_do_not_offer_an_older_file_as_an_update() {
-    if !sources::curseforge::available() {
-        return;
-    }
     let game = Game::new("optout-older", &[
         ("NewerBeta", "## Version: 1.1\n## X-Curse-Project-ID: 880003"),
         ("NewerBetaNoVersion", "## X-Curse-Project-ID: 880004"),
@@ -310,4 +331,112 @@ async fn link_only_downloads_do_not_offer_an_older_file_as_an_update() {
     assert_eq!(beta.status, "curse-only");
     assert_eq!(beta.note, "CurseForge lists BetaFile-1.0; you have 1.1.");
     assert_eq!(row(&pkgs, "NewerBetaNoVersion").status, "curse-only");
+}
+
+async fn a_managed_install_sees_a_new_file_with_the_same_name_in_one_request() {
+    let game = Game::new("managed-same-name", &[
+        ("Reused", "## Version: 4.6.0"),
+        ("Current", "## Version: 4.6.0"),
+        ("Skipped", "## Version: 1"),
+        ("Stranger", "## Version: 1"),
+    ]);
+    let releases = vec![
+        game.release(881001, 10, "Reused.zip", &["Reused"]),
+        game.release(881002, 20, "Current.zip", &["Current"]),
+    ];
+    let server = StandIn::start(releases, vec![
+        (881001, 11, "Reused.zip", true),
+        (881002, 20, "Current.zip", true),
+        (881003, 31, "Skipped.zip", true),
+    ]);
+    let mut st = managed_by_b48(&game, &[
+        ("Reused", 881001, "Reused.zip"),
+        ("Current", 881002, "Current.zip"),
+        ("Skipped", 881003, "Skipped.zip"),
+    ]);
+    st.ignored.insert("curse:881003".into());
+    let before = serde_json::to_value(&st.installed).unwrap();
+    let app = app(&st);
+    let pkgs = check(&app).await;
+
+    assert_eq!(outcome(&pkgs, "Reused"), ("update", true));
+    assert_eq!(outcome(&pkgs, "Current"), ("ok", false));
+    assert!(row(&pkgs, "Reused").managed && row(&pkgs, "Current").managed);
+    assert_eq!(row(&pkgs, "Reused").source, Some(Source::Curse(881001)));
+    let asked = server.fingerprint_requests();
+    assert_eq!(asked.len(), 1, "one fingerprint request per check");
+    let mut want: Vec<u64> = ["Reused", "Current", "Stranger"].map(|f| game.fp(f) as u64).into();
+    want.sort_unstable();
+    assert_eq!(asked[0], want, "ignored installs are not asked about");
+    // Nothing from CurseForge joins the saved records.
+    assert_eq!(serde_json::to_value(&app.state.lock().await.installed).unwrap(), before);
+}
+
+async fn a_managed_install_that_cannot_be_identified_still_compares_names() {
+    let game = Game::new("managed-unknown", &[("EditedSame", "## Version: 1"), ("EditedNew", "## Version: 1")]);
+    let _server = StandIn::start(vec![], vec![
+        (881011, 11, "Edited.zip", true),
+        (881012, 12, "Edited-2.zip", true),
+    ]);
+    let st = managed_by_b48(&game, &[("EditedSame", 881011, "Edited.zip"), ("EditedNew", 881012, "Edited-1.zip")]);
+    let pkgs = check(&app(&st)).await;
+    assert_eq!(outcome(&pkgs, "EditedSame"), ("ok", false));
+    assert_eq!(outcome(&pkgs, "EditedNew"), ("update", true));
+}
+
+async fn a_managed_release_that_changes_no_code_is_still_offered_by_its_name() {
+    let game = Game::new("managed-art", &[("ArtOnly", "## Version: 1"), ("UpdatedOutside", "## Version: 2")]);
+    // A fingerprint covers code only, so both ArtOnly files hold what is on disk.
+    let releases = vec![
+        game.release(881021, 10, "Art-1.zip", &["ArtOnly"]),
+        game.release(881021, 11, "Art-2.zip", &["ArtOnly"]),
+        // Updated by another app since AddonForge installed Out-1.
+        game.release(881022, 21, "Out-2.zip", &["UpdatedOutside"]),
+    ];
+    let _server = StandIn::start(releases, vec![(881021, 11, "Art-2.zip", true), (881022, 21, "Out-2.zip", true)]);
+    let st = managed_by_b48(&game, &[("ArtOnly", 881021, "Art-1.zip"), ("UpdatedOutside", 881022, "Out-1.zip")]);
+    let pkgs = check(&app(&st)).await;
+    assert_eq!(outcome(&pkgs, "ArtOnly"), ("update", true));
+    assert_eq!(outcome(&pkgs, "UpdatedOutside"), ("ok", false), "the offered file is already on disk");
+}
+
+async fn a_managed_link_only_addon_offers_a_newer_file_and_never_an_older_one() {
+    let game = Game::new("managed-optout", &[("LinkNewer", "## Version: 1.0"), ("LinkOlder", "## Version: 1.1")]);
+    let releases = vec![
+        game.release(881031, 50, "Link.zip", &["LinkNewer"]),
+        game.release(881032, 60, "Link-1.1", &["LinkOlder"]),
+    ];
+    let _server = StandIn::start(releases, vec![(881031, 51, "Link.zip", false), (881032, 55, "Link-1.0", false)]);
+    let st = managed_by_b48(&game, &[("LinkNewer", 881031, "Link.zip"), ("LinkOlder", 881032, "Link-1.1")]);
+    let pkgs = check(&app(&st)).await;
+    assert_eq!(row(&pkgs, "LinkNewer").status, "curse-update");
+    assert_eq!(row(&pkgs, "LinkOlder").status, "curse-only");
+}
+
+async fn an_update_just_installed_is_not_judged_by_the_files_it_replaced() {
+    let game = Game::new("managed-after-update", &[("Replaced", "## Version: 1")]);
+    let releases = vec![game.release(881041, 10, "Replaced.zip", &["Replaced"])];
+    let _server = StandIn::start(releases, vec![(881041, 11, "Replaced.zip", true)]);
+    let st = managed_by_b48(&game, &[("Replaced", 881041, "Replaced.zip")]);
+    let app = app(&st);
+    assert_eq!(outcome(&check(&app).await, "Replaced"), ("update", true));
+
+    // The steps of an update, with the download already on disk.
+    let zip = game.0.join("Replaced.zip");
+    let mut archive = zip::ZipWriter::new(std::fs::File::create(&zip).unwrap());
+    archive.start_file("Replaced/Replaced.toc", zip::write::SimpleFileOptions::default()).unwrap();
+    archive.write_all(b"## Title: Replaced\n## Version: 2\n").unwrap();
+    archive.finish().unwrap();
+    let placed = {
+        let _lock = install::lock_addons(&game.0.join("Interface/AddOns")).unwrap();
+        place_package_locked(&zip, game.0.to_str().unwrap(), &st, &catalog::bundled(), "curse:881041", &Source::Curse(881041)).unwrap()
+    };
+    let mut record = st.installed["curse:881041"].clone();
+    record.folders = placed.folders;
+    record_install(&mut *app.state.lock().await, "curse:881041", &record);
+
+    let after = refreshed(&app, &st, "curse:881041").await.unwrap();
+    assert_eq!((after.status.as_str(), after.update_available), ("ok", false));
+}
+
 }

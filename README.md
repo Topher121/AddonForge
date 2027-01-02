@@ -151,7 +151,7 @@ Links you click (an addon's page, the share page, Ko-fi, Discord, a GitHub issue
 
 Every request is HTTPS, and a site can redirect it to another host (GitHub's downloads do). At launch the app reads the catalogue, download totals and its own update manifest from this repo, then checks your installed addons for updates; there's no setting to turn that off.
 
-These requests reveal your IP address, your AddonForge version (in the User-Agent) and the addon names or IDs being checked, as with any web request. For addons it can't otherwise identify, an update check also sends CurseForge their folder fingerprints: numbers hashed from the addon files, never the files themselves. The answer is kept in memory only. GitHub counts downloads of release files, so the update manifest's counter gives the maintainer a rough, anonymous count of launches. The CurseForge API key is sent only to api.curseforge.com.
+These requests reveal your IP address, your AddonForge version (in the User-Agent) and the addon names or IDs being checked, as with any web request. For addons it can't otherwise identify, and for addons it updates from CurseForge (to tell which file you have), an update check also sends CurseForge their folder fingerprints: numbers hashed from the addon files, never the files themselves. The answer is kept in memory only. GitHub counts downloads of release files, so the update manifest's counter gives the maintainer a rough, anonymous count of launches. The CurseForge API key is sent only to api.curseforge.com.
 
 **Scope of signing**
 Only AddonForge's own release builds are signed, and only from source in this repository. Addons installed through AddonForge are made by their own authors and are not signed by this project.
