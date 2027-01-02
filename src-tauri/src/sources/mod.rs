@@ -82,6 +82,8 @@ pub struct Remote {
     pub forever: Option<bool>,
     /// True when this came from a pre-release / beta channel.
     pub prerelease: bool,
+    /// CurseForge's id for this exact file; None from every other source.
+    pub file_id: Option<u64>,
 }
 
 /// Options that can influence resolution.

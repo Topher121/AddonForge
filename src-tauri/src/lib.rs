@@ -3,6 +3,10 @@
 mod backup;
 mod catalog;
 mod fingerprint;
+#[cfg(test)]
+mod curse_files_tests;
+#[cfg(test)]
+mod curse_files_unit_tests;
 mod icons;
 mod install;
 pub mod log;
@@ -65,9 +69,13 @@ pub struct Package {
     /// A manually installed Questie and QuestieDB pair in GitHub bundle format.
     #[serde(skip)]
     installed_bundle_version: Option<String>,
-    /// The exact CurseForge file this folder's fingerprint matched, when known.
+    /// The folder this row was named and versioned from.
     #[serde(skip)]
-    installed_curse_file: Option<String>,
+    primary_folder: String,
+    /// The CurseForge file or files the folders' fingerprints say are installed.
+    /// More than one when their contents are identical.
+    #[serde(skip)]
+    installed_curse: Vec<sources::curseforge::InstalledFile>,
     pub author: Option<String>,
     pub notes: Option<String>,
     pub source: Option<Source>,
@@ -602,7 +610,8 @@ fn build_packages(st: &AppState, cat: &Catalog, folders: &[AddonFolder]) -> Vec<
             folders: folder_names,
             installed_version,
             installed_bundle_version,
-            installed_curse_file: None,
+            primary_folder: primary.folder.clone(),
+            installed_curse: Vec::new(),
             author: primary.author.clone(),
             notes: entry.map(|e| e.desc.clone()).filter(|d| !d.is_empty()).or_else(|| primary.notes.clone()),
             source_label: if link_only { "GitHub".into() } else { source.as_ref().map(|s| s.label()).unwrap_or_default() },
@@ -722,12 +731,8 @@ fn apply_remote(pkg: &mut Package, mut remote: Remote, vouched: Option<bool>) {
     if remote.forever == Some(false) && vouched == Some(true) {
         remote.forever = None;
     }
-    let same = [
-        pkg.installed_version.as_deref(),
-        pkg.installed_bundle_version.as_deref(),
-        pkg.installed_curse_file.as_deref(),
-    ]
-    .into_iter().flatten().any(|v| sources::same_version(v, &remote.version));
+    let local = [pkg.installed_version.as_deref(), pkg.installed_bundle_version.as_deref()];
+    let same = same_release(pkg, local.into_iter().flatten(), &remote.version, remote.file_id);
     pkg.update_available = !same;
     pkg.status = if same { "ok".into() } else { "update".into() };
     pkg.note = match remote.forever {
@@ -737,6 +742,24 @@ fn apply_remote(pkg: &mut Package, mut remote: Remote, vouched: Option<bool>) {
     pkg.remote_forever = remote.forever;
     pkg.remote_prerelease = remote.prerelease;
     pkg.remote_version = Some(remote.version);
+}
+
+/// Is the offered release the installed one? File ids decide when both are
+/// known (names repeat across releases); otherwise the version names do.
+fn same_release<'a>(
+    pkg: &'a Package,
+    local: impl Iterator<Item = &'a str>,
+    offered: &str,
+    offered_file: Option<u64>,
+) -> bool {
+    let mut installed_ids = pkg.installed_curse.iter().map(|f| f.file_id).filter(|id| *id > 0).peekable();
+    if let Some(id) = offered_file {
+        if installed_ids.peek().is_some() {
+            return installed_ids.any(|installed| installed == id);
+        }
+    }
+    local.chain(pkg.installed_curse.iter().map(|f| f.name.as_str()))
+        .any(|v| sources::same_version(v, offered))
 }
 
 fn questie_component(folder: &str) -> bool {
@@ -1098,21 +1121,28 @@ fn curse_listing_into(pkg: &mut Package, prerelease: bool) {
         .installed_version
         .clone()
         .or_else(|| pkg.installed_bundle_version.clone());
+    let same = same_release(pkg, installed.as_deref().into_iter(), &listing.version, listing.file_id);
+    // CurseForge file ids increase over time. An older listed file (a stable
+    // release when the user has a newer beta) is not an update.
+    let other_file = listing.file_id.is_some_and(|listed| {
+        pkg.installed_curse.iter().any(|f| f.file_id > 0)
+            && pkg.installed_curse.iter().all(|f| f.file_id < listed)
+    });
     pkg.remote_version = Some(listing.version.clone());
     pkg.remote_prerelease = listing.prerelease;
-    let same = installed
-        .iter()
-        .chain(pkg.installed_curse_file.iter())
-        .any(|v| sources::same_version(v, &listing.version));
     if same {
         return;
     }
     match installed.as_deref() {
-        Some(have) if later_version(have, &listing.version) => {
+        Some(have) if other_file || later_version(have, &listing.version) => {
             pkg.status = "curse-update".into();
             pkg.note = format!("{} is on CurseForge; you have {have}. The CurseForge link downloads it.", listing.version);
         }
         Some(have) => pkg.note = format!("CurseForge lists {}; you have {have}.", listing.version),
+        None if other_file => {
+            pkg.status = "curse-update".into();
+            pkg.note = format!("{} is on CurseForge. The CurseForge link downloads it.", listing.version);
+        }
         None => pkg.note = format!("CurseForge lists {}.", listing.version),
     }
 }
@@ -1516,14 +1546,60 @@ async fn scan_game(app: &App, st: &AppState) -> Result<Vec<Package>, String> {
     let mut pkgs = build_packages(st, &cat, &folders);
     mark_wrong_edition(&mut pkgs, &folders, &flavor, client);
     for p in &mut pkgs {
-        if let Some(Source::Curse(id)) = p.source {
-            p.installed_curse_file = p.folders.iter()
-                .filter_map(|f| sources::curseforge::folder_match(install, f))
-                .find(|m| m.mod_id == id)
-                .map(|m| m.file_name);
-        }
+        p.installed_curse = installed_curse_files(install, p);
     }
     Ok(pkgs)
+}
+
+/// The installed file of an unmanaged CurseForge row: of those the primary
+/// folder is found in, the ones that hold the most of the row's folders. If the
+/// primary folder matched nothing (edited, say), the other folders' files give
+/// version names but no exact file. What AddonForge installed is on record,
+/// and a lookup from before that is stale.
+fn installed_curse_files(install: &str, pkg: &Package) -> Vec<sources::curseforge::InstalledFile> {
+    let Some(Source::Curse(id)) = pkg.source else { return Vec::new() };
+    if pkg.managed {
+        return Vec::new();
+    }
+    let files = |folder: &str| {
+        let mut found = sources::curseforge::folder_files(install, folder);
+        found.retain(|f| f.mod_id == id);
+        found
+    };
+    let all: Vec<_> = pkg.folders.iter().map(|f| files(f)).collect();
+    let covered = |file: &sources::curseforge::InstalledFile| all.iter().filter(|found| found.contains(file)).count();
+    let mut primary = files(&pkg.primary_folder);
+    let most = primary.iter().map(covered).max().unwrap_or(0);
+    primary.retain(|f| covered(f) == most);
+    if primary.is_empty() {
+        return all.into_iter().flatten()
+            .map(|f| sources::curseforge::InstalledFile { file_id: 0, ..f })
+            .collect();
+    }
+    primary
+}
+
+/// Which folders an update check fingerprints: those that need to be told which
+/// project they are, and those of unmanaged CurseForge rows, which only need
+/// their installed file.
+fn fingerprint_targets(pkgs: &[Package]) -> (Vec<String>, Vec<String>) {
+    let (mut discover, mut known) = (Vec::new(), Vec::new());
+    for p in pkgs {
+        let unknown = p.source.is_none() && p.curse_id.is_none() && p.status != "link-only" && !p.managed && !p.ignored;
+        let has = |name: &str| p.folders.iter().any(|f| f.eq_ignore_ascii_case(name));
+        // Questie moves to CurseForge once its database is matched there, which
+        // may only happen in this same request.
+        let curse = matches!(p.source, Some(Source::Curse(_))) || (p.curse_id.is_some() && has("Questie"));
+        for f in &p.folders {
+            // QuestieDB too, unless we installed it: CurseForge ships it separately.
+            if unknown || (!p.managed && f.eq_ignore_ascii_case("QuestieDB")) {
+                discover.push(f.clone());
+            } else if curse && !p.managed && !p.ignored {
+                known.push(f.clone());
+            }
+        }
+    }
+    (discover, known)
 }
 
 /// Folders with no CurseForge id of their own get the one their fingerprint
@@ -1550,8 +1626,8 @@ fn apply_matches(folders: &mut [AddonFolder], lookup: impl Fn(&str) -> Option<so
     }
 }
 
-/// Before an update check: fingerprint every folder that has no source and was
-/// not installed by AddonForge, and ask CurseForge about them in ONE request.
+/// Before an update check: fingerprint the folders CurseForge can tell us
+/// about (`fingerprint_targets`) and ask it about all of them in ONE request.
 async fn refresh_fingerprints(app: &App) {
     if !sources::curseforge::available() {
         return;
@@ -1561,29 +1637,23 @@ async fn refresh_fingerprints(app: &App) {
     let Some(install) = st.install_path.clone() else { return };
     let dir = addons_dir(&install);
     let root = PathBuf::from(&install);
-    let wanted = tokio::task::spawn_blocking(move || {
+    let (discover, known) = tokio::task::spawn_blocking(move || {
         let folders = wow::scan_addons(&root);
-        let pkgs = build_packages(&st, &cat, &folders);
-        let mut out = Vec::new();
-        let unknown = |p: &&Package| p.source.is_none() && p.curse_id.is_none() && p.status != "link-only" && !p.managed && !p.ignored;
-        // QuestieDB too, unless we installed it: CurseForge ships it separately.
-        let questie_db = |p: &&Package| !p.managed && p.folders.iter().any(|f| f.eq_ignore_ascii_case("QuestieDB"));
-        for p in pkgs.iter().filter(|p| unknown(p) || questie_db(p)) {
-            for f in p.folders.iter().filter(|f| unknown(&p) || f.eq_ignore_ascii_case("QuestieDB")) {
-                if let Some(fp) = fingerprint::folder_fingerprint(&dir.join(f)) {
-                    out.push((f.clone(), fp));
-                }
-            }
-        }
-        out
+        let (discover, known) = fingerprint_targets(&build_packages(&st, &cat, &folders));
+        let hash = |names: Vec<String>| -> Vec<(String, u32)> {
+            names.into_iter()
+                .filter_map(|f| fingerprint::folder_fingerprint(&dir.join(&f)).map(|fp| (f, fp)))
+                .collect()
+        };
+        (hash(discover), hash(known))
     })
     .await
     .unwrap_or_default();
-    if wanted.is_empty() {
+    if discover.is_empty() && known.is_empty() {
         return;
     }
-    match sources::curseforge::match_fingerprints(&app.client, &install, &wanted).await {
-        Ok(n) => logi!("curseforge: fingerprints matched {n} of {} unknown folders", wanted.len()),
+    match sources::curseforge::match_fingerprints(&app.client, &install, &discover, &known).await {
+        Ok(n) => logi!("curseforge: fingerprints matched {n} of {} unknown folders ({} known ones asked too)", discover.len(), known.len()),
         Err(e) => loge!("curseforge fingerprints: {e}"),
     }
 }
@@ -2818,7 +2888,7 @@ pub fn cli(args: &[String]) -> i32 {
                         .filter_map(|f| fingerprint::folder_fingerprint(&dir.join(&f.folder)).map(|fp| (f.folder, fp)))
                         .collect::<Vec<_>>()
                 }).await.map_err(err)?;
-                let n = sources::curseforge::match_fingerprints(&app.client, &install, &all).await.map_err(err)?;
+                let n = sources::curseforge::match_fingerprints(&app.client, &install, &all, &[]).await.map_err(err)?;
                 let rows: Vec<_> = all.iter().map(|(f, fp)| {
                     let m = sources::curseforge::folder_match(&install, f);
                     serde_json::json!({ "folder": f, "fingerprint": fp,
@@ -3407,7 +3477,7 @@ mod tests {
         Remote {
             version: version.into(),
             download_url: "https://example.test/Atlas.zip".into(), filename: "Atlas.zip".into(),
-            forever: Some(true), prerelease: false,
+            forever: Some(true), prerelease: false, file_id: None,
         }
     }
 

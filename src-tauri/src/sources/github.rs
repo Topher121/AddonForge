@@ -87,6 +87,7 @@ fn pick_from_release_json(
         filename: pick.filename.clone(),
         forever: Some(is_forever_build),
         prerelease,
+        file_id: None,
     })
 }
 
@@ -135,6 +136,7 @@ async fn source_archive(client: &reqwest::Client, repo: &str, rel: &ApiRelease) 
         filename: format!("{name}-{tag}.zip"),
         forever: None,
         prerelease: rel.prerelease,
+        file_id: None,
     })
 }
 
@@ -183,6 +185,7 @@ async fn from_api_release(
         filename: pick.name.clone(),
         forever: None,
         prerelease: rel.prerelease,
+        file_id: None,
     })
 }
 

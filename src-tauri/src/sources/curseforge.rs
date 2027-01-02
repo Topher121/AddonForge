@@ -17,6 +17,7 @@ use std::time::{Duration, Instant};
 
 include!(concat!(env!("OUT_DIR"), "/cf_key.rs"));
 
+#[cfg_attr(test, allow(dead_code))]
 pub const BASE: &str = "https://api.curseforge.com/v1";
 /// World of Warcraft's game id on CurseForge.
 pub const GAME_ID: u64 = 1;
@@ -36,6 +37,18 @@ pub fn key() -> Option<String> {
 pub fn available() -> bool {
     key().is_some()
 }
+
+/// Where API requests go. Test builds never reach the live API: they get a
+/// dead local address unless a test points them at its own stand-in.
+fn base() -> String {
+    #[cfg(not(test))]
+    return BASE.to_string();
+    #[cfg(test)]
+    return TEST_BASE.lock().unwrap_or_else(|e| e.into_inner()).clone().unwrap_or_else(|| "http://127.0.0.1:9/v1".into());
+}
+
+#[cfg(test)]
+pub(crate) static TEST_BASE: Mutex<Option<String>> = Mutex::new(None);
 
 pub fn project_url(id: u64) -> String {
     format!("https://www.curseforge.com/projects/{id}")
@@ -211,7 +224,9 @@ fn remember(mods: &[ModInfo]) {
 }
 
 fn request(client: &reqwest::Client, method: reqwest::Method, url: String) -> anyhow::Result<reqwest::RequestBuilder> {
-    let key = key().ok_or_else(|| anyhow::anyhow!("CurseForge isn't available in this build"))?;
+    // Test builds without a key can still talk to a test's stand-in server.
+    let key = key().or_else(|| cfg!(test).then(|| "test-key".into()))
+        .ok_or_else(|| anyhow::anyhow!("CurseForge isn't available in this build"))?;
     Ok(client
         .request(method, url)
         .header("x-api-key", key)
@@ -239,7 +254,7 @@ pub async fn fetch(client: &reqwest::Client, id: u64) -> anyhow::Result<ModInfo>
     if let Some(m) = cached(id) {
         return Ok(m);
     }
-    let resp = request(client, reqwest::Method::GET, format!("{BASE}/mods/{id}"))?.send().await?;
+    let resp = request(client, reqwest::Method::GET, format!("{}/mods/{id}", base()))?.send().await?;
     if let Some(e) = api_error(resp.status().as_u16()) {
         return Err(e);
     }
@@ -256,7 +271,7 @@ pub async fn prefetch(client: &reqwest::Client, ids: &[u64]) -> anyhow::Result<u
     }
     let mut total = 0;
     for chunk in want.chunks(50) {
-        let resp = request(client, reqwest::Method::POST, format!("{BASE}/mods"))?
+        let resp = request(client, reqwest::Method::POST, format!("{}/mods", base()))?
             .json(&serde_json::json!({ "modIds": chunk, "filterPcOnly": true }))
             .send()
             .await?;
@@ -290,6 +305,8 @@ struct FpModule {
 #[derive(Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 struct FpFile {
+    #[serde(default)]
+    id: u64,
     #[serde(default)]
     mod_id: u64,
     #[serde(default)]
@@ -329,6 +346,54 @@ pub fn folder_match(install: &str, folder: &str) -> Option<FolderMatch> {
     folder_matches().lock().ok()?.get(&key).cloned()
 }
 
+/// A release file that holds a folder exactly as it is on disk.
+#[derive(Clone, Debug, PartialEq)]
+pub struct InstalledFile {
+    pub mod_id: u64,
+    /// 0 when the answer didn't say.
+    pub file_id: u64,
+    pub name: String,
+}
+
+/// Every exact match per folder, with the fingerprint that was asked about.
+/// Kept apart from `folder_matches`: this says which file is installed and
+/// never which addon a folder belongs to. Memory only.
+type FileMap = HashMap<PathBuf, (u32, Vec<InstalledFile>)>;
+
+fn installed_files() -> &'static Mutex<FileMap> {
+    static M: OnceLock<Mutex<FileMap>> = OnceLock::new();
+    M.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// The files the last lookup found this folder in.
+pub fn folder_files(install: &str, folder: &str) -> Vec<InstalledFile> {
+    let key = Path::new(install).join(folder.to_ascii_lowercase());
+    installed_files().lock().ok().and_then(|m| m.get(&key).map(|(_, f)| f.clone())).unwrap_or_default()
+}
+
+/// A folder that changed since it was looked up is no longer that file, even
+/// if the next lookup fails.
+fn forget_changed_files(install: &str, folders: &[(String, u32)]) {
+    if let Ok(mut map) = installed_files().lock() {
+        for (folder, fp) in folders {
+            let key = Path::new(install).join(folder.to_ascii_lowercase());
+            if map.get(&key).is_some_and(|(old, _)| old != fp) {
+                map.remove(&key);
+            }
+        }
+    }
+}
+
+fn remember_files(install: &str, folders: &[(String, u32)], mut found: HashMap<String, Vec<InstalledFile>>) {
+    if let Ok(mut map) = installed_files().lock() {
+        for (folder, fp) in folders {
+            let name = folder.to_ascii_lowercase();
+            let files = found.remove(&name).unwrap_or_default();
+            map.insert(Path::new(install).join(name), (*fp, files));
+        }
+    }
+}
+
 pub(crate) fn remember_matches(install: &str, folders: &[(String, u32)], found: HashMap<String, FolderMatch>) {
     if let Ok(mut map) = folder_matches().lock() {
         let root = Path::new(install);
@@ -339,24 +404,64 @@ pub(crate) fn remember_matches(install: &str, folders: &[(String, u32)], found: 
     }
 }
 
+/// Does this file hold this folder, under its own name and fingerprint?
+fn holds(file: &FpFile, folder: &str, fp: u32) -> bool {
+    file.modules.iter().any(|m| m.fingerprint == fp as u64 && m.name.eq_ignore_ascii_case(folder))
+}
+
+fn mod_of(m: &FpMatch) -> u64 {
+    if m.file.mod_id != 0 { m.file.mod_id } else { m.id }
+}
+
+fn name_of(file: &FpFile) -> String {
+    match file.display_name.trim() {
+        "" => file.file_name.trim().trim_end_matches(".zip").to_string(),
+        n => n.to_string(),
+    }
+}
+
 /// Turn the API's answer into folder -> match. Only exact matches count, and a
 /// folder only matches when its own fingerprint is listed as one of the file's
 /// modules under its own name.
-fn matches_from(result: FpResult, asked: &[(String, u32)]) -> HashMap<String, FolderMatch> {
+///
+/// `known` are folders whose project we already have. They are only in the
+/// request to learn their file, so a file that holds one of them must not
+/// take a folder away from a match that doesn't. Questie is no such rival:
+/// its releases ship QuestieDB, which is matched as it always was.
+fn matches_from(result: &FpResult, asked: &[(String, u32)], known: &[(String, u32)]) -> HashMap<String, FolderMatch> {
+    let mut matches: Vec<&FpMatch> = result.exact_matches.iter().collect();
+    // Stable, and the last one wins.
+    matches.sort_by_key(|m| {
+        !known.iter().any(|(folder, fp)| !folder.eq_ignore_ascii_case("Questie") && holds(&m.file, folder, *fp))
+    });
     let mut out = HashMap::new();
-    for m in result.exact_matches {
-        let mod_id = if m.file.mod_id != 0 { m.file.mod_id } else { m.id };
+    for m in matches {
+        let mod_id = mod_of(m);
         if mod_id == 0 {
             continue;
         }
-        let file_name = match m.file.display_name.trim() {
-            "" => m.file.file_name.trim().trim_end_matches(".zip").to_string(),
-            n => n.to_string(),
-        };
-        for module in &m.file.modules {
-            for (folder, fp) in asked {
-                if module.fingerprint == *fp as u64 && module.name.eq_ignore_ascii_case(folder) {
-                    out.insert(folder.to_ascii_lowercase(), FolderMatch { mod_id, file_name: file_name.clone() });
+        for (folder, fp) in asked {
+            if holds(&m.file, folder, *fp) {
+                out.insert(folder.to_ascii_lowercase(), FolderMatch { mod_id, file_name: name_of(&m.file) });
+            }
+        }
+    }
+    out
+}
+
+/// Every file each folder was found in.
+fn files_from(result: &FpResult, asked: &[(String, u32)]) -> HashMap<String, Vec<InstalledFile>> {
+    let mut out: HashMap<String, Vec<InstalledFile>> = HashMap::new();
+    for m in &result.exact_matches {
+        let hit = InstalledFile { mod_id: mod_of(m), file_id: m.file.id, name: name_of(&m.file) };
+        if hit.mod_id == 0 {
+            continue;
+        }
+        for (folder, fp) in asked {
+            if holds(&m.file, folder, *fp) {
+                let files = out.entry(folder.to_ascii_lowercase()).or_default();
+                if !files.contains(&hit) {
+                    files.push(hit.clone());
                 }
             }
         }
@@ -364,17 +469,26 @@ fn matches_from(result: FpResult, asked: &[(String, u32)]) -> HashMap<String, Fo
     out
 }
 
-/// Ask CurseForge which projects these folders came from: ONE request for the
-/// lot. `folders` is (folder name, fingerprint). Replaces the remembered answer
-/// for every folder asked about; returns how many matched.
-pub async fn match_fingerprints(client: &reqwest::Client, install: &str, folders: &[(String, u32)]) -> anyhow::Result<usize> {
-    if folders.is_empty() {
+/// Ask CurseForge about folders' fingerprints: ONE request for the lot.
+/// `discover` and `known` are (folder name, fingerprint). The first are folders
+/// that need to be told which project they are, and the remembered answer is
+/// replaced for each of them; `known` ones only need their installed file.
+/// Returns how many of `discover` matched.
+pub async fn match_fingerprints(
+    client: &reqwest::Client,
+    install: &str,
+    discover: &[(String, u32)],
+    known: &[(String, u32)],
+) -> anyhow::Result<usize> {
+    let all: Vec<(String, u32)> = discover.iter().chain(known).cloned().collect();
+    if all.is_empty() {
         return Ok(0);
     }
-    let mut fps: Vec<u32> = folders.iter().map(|(_, fp)| *fp).collect();
+    forget_changed_files(install, &all);
+    let mut fps: Vec<u32> = all.iter().map(|(_, fp)| *fp).collect();
     fps.sort_unstable();
     fps.dedup();
-    let resp = request(client, reqwest::Method::POST, format!("{BASE}/fingerprints/{GAME_ID}"))?
+    let resp = request(client, reqwest::Method::POST, format!("{}/fingerprints/{GAME_ID}", base()))?
         .json(&serde_json::json!({ "fingerprints": fps }))
         .send()
         .await?;
@@ -382,9 +496,10 @@ pub async fn match_fingerprints(client: &reqwest::Client, install: &str, folders
         return Err(e);
     }
     let r: Data<FpResult> = resp.error_for_status()?.json().await?;
-    let found = matches_from(r.data, folders);
+    let found = matches_from(&r.data, discover, known);
     let n = found.len();
-    remember_matches(install, folders, found);
+    remember_matches(install, discover, found);
+    remember_files(install, &all, files_from(&r.data, &all));
     Ok(n)
 }
 
@@ -403,7 +518,8 @@ pub async fn search_page(client: &reqwest::Client, page: &Page) -> anyhow::Resul
         return Ok((Vec::new(), 0));
     }
     let mut url = format!(
-        "{BASE}/mods/search?gameId={GAME_ID}&gameVersionTypeId={FOREVER_TYPE}&{}&pageSize={}&index={}",
+        "{}/mods/search?gameId={GAME_ID}&gameVersionTypeId={FOREVER_TYPE}&{}&pageSize={}&index={}",
+        base(),
         page.sort.query(),
         page.limit.clamp(1, 50),
         page.index.min(9950)
@@ -465,6 +581,7 @@ fn remote_from(f: &FileInfo) -> Option<Remote> {
         filename: if f.file_name.is_empty() { format!("curse-{}.zip", f.id) } else { f.file_name.clone() },
         forever: Some(true),
         prerelease: f.release_type != 1,
+        file_id: Some(f.id).filter(|id| *id > 0),
     })
 }
 
@@ -505,6 +622,7 @@ pub fn pick_file(m: &ModInfo, prerelease: bool) -> Pick {
 pub struct Listing {
     pub version: String,
     pub prerelease: bool,
+    pub file_id: Option<u64>,
 }
 
 /// The newest Forever file CurseForge lists for `m`, whether or not the author
@@ -522,7 +640,11 @@ pub fn latest_listing(m: &ModInfo, prerelease: bool) -> Option<Listing> {
                 n => n,
             };
             if !name.is_empty() {
-                return Some(Listing { version: name.to_string(), prerelease: f.release_type != 1 });
+                return Some(Listing {
+                    version: name.to_string(),
+                    prerelease: f.release_type != 1,
+                    file_id: Some(f.id).filter(|id| *id > 0),
+                });
             }
         }
     }
@@ -614,7 +736,7 @@ pub fn cached_info(id: u64) -> Option<ModInfo> {
 }
 
 pub async fn file(client: &reqwest::Client, mod_id: u64, file_id: u64) -> anyhow::Result<FileInfo> {
-    let resp = request(client, reqwest::Method::GET, format!("{BASE}/mods/{mod_id}/files/{file_id}"))?
+    let resp = request(client, reqwest::Method::GET, format!("{}/mods/{mod_id}/files/{file_id}", base()))?
         .send()
         .await?;
     if let Some(e) = api_error(resp.status().as_u16()) {
@@ -660,7 +782,7 @@ pub async fn changelog(client: &reqwest::Client, id: u64, prerelease: bool) -> a
         .filter(|n| !n.is_empty())
         .or_else(|| latest_listing(&m, prerelease).map(|l| l.version))
         .unwrap_or_default();
-    let resp = request(client, reqwest::Method::GET, format!("{BASE}/mods/{id}/files/{file_id}/changelog"))?
+    let resp = request(client, reqwest::Method::GET, format!("{}/mods/{id}/files/{file_id}/changelog", base()))?
         .send()
         .await?;
     if let Some(e) = api_error(resp.status().as_u16()) {
@@ -849,7 +971,7 @@ mod tests {
             ("Renamed".to_string(), 11),
             ("Other".to_string(), 98),
         ];
-        let m = matches_from(r, &asked);
+        let m = matches_from(&r, &asked, &[]);
         assert_eq!(m.len(), 2);
         assert_eq!(m["nodesight"], FolderMatch { mod_id: 100, file_name: "NodeSight-2.0.4".into() });
         assert_eq!(m["nodesight_data"].mod_id, 100);
