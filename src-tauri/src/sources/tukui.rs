@@ -30,5 +30,6 @@ pub async fn resolve(client: &reqwest::Client, slug: &str) -> anyhow::Result<Rem
         filename: format!("{slug}-{}.zip", a.version),
         forever,
         prerelease: false,
+        file_id: None,
     })
 }

@@ -50,5 +50,6 @@ pub async fn resolve(client: &reqwest::Client, id: u64) -> anyhow::Result<Remote
         filename,
         forever,
         prerelease: false,
+        file_id: None,
     })
 }
