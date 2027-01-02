@@ -1,6 +1,6 @@
 [package]
 name = "addonforge"
-version = "0.4.4"
+version = "0.4.5"
 description = "Lightweight, telemetry-free addon manager for WoW: Forever"
 authors = ["Pocket Forge Studios"]
 edition = "2021"
