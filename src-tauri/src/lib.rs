@@ -1122,7 +1122,12 @@ fn curse_listing_into(pkg: &mut Package, prerelease: bool) {
         .clone()
         .or_else(|| pkg.installed_bundle_version.clone());
     let same = same_release(pkg, installed.as_deref().into_iter(), &listing.version, listing.file_id);
-    let other_file = listing.file_id.is_some() && pkg.installed_curse.iter().any(|f| f.file_id > 0);
+    // CurseForge file ids increase over time. An older listed file (a stable
+    // release when the user has a newer beta) is not an update.
+    let other_file = listing.file_id.is_some_and(|listed| {
+        pkg.installed_curse.iter().any(|f| f.file_id > 0)
+            && pkg.installed_curse.iter().all(|f| f.file_id < listed)
+    });
     pkg.remote_version = Some(listing.version.clone());
     pkg.remote_prerelease = listing.prerelease;
     if same {

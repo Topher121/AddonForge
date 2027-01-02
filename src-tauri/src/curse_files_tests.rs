@@ -287,3 +287,27 @@ async fn link_only_downloads_compare_file_ids_too() {
     assert_eq!(row(&pkgs, "SameFile").status, "curse-only");
     assert_eq!(row(&pkgs, "OldFile").status, "curse-update");
 }
+
+#[tokio::test]
+async fn link_only_downloads_do_not_offer_an_older_file_as_an_update() {
+    if !sources::curseforge::available() {
+        return;
+    }
+    let game = Game::new("optout-older", &[
+        ("NewerBeta", "## Version: 1.1\n## X-Curse-Project-ID: 880003"),
+        ("NewerBetaNoVersion", "## X-Curse-Project-ID: 880004"),
+    ]);
+    let releases = vec![
+        game.release(880003, 30, "BetaFile-1.1", &["NewerBeta"]),
+        game.release(880004, 40, "BetaFile-1.1", &["NewerBetaNoVersion"]),
+    ];
+    let _server = StandIn::start(releases, vec![
+        (880003, 20, "BetaFile-1.0", false),
+        (880004, 20, "BetaFile-1.0", false),
+    ]);
+    let pkgs = check(&app(&game.state())).await;
+    let beta = row(&pkgs, "NewerBeta");
+    assert_eq!(beta.status, "curse-only");
+    assert_eq!(beta.note, "CurseForge lists BetaFile-1.0; you have 1.1.");
+    assert_eq!(row(&pkgs, "NewerBetaNoVersion").status, "curse-only");
+}
